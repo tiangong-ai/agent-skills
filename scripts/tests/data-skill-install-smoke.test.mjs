@@ -64,6 +64,12 @@ const PILOTS = [
     operations: ["search"],
   },
   {
+    skill: "google-patents-fetch",
+    capability: "google-patents.patents",
+    operations: ["download-pdf", "fetch-details", "search"],
+    optionalCredential: true,
+  },
+  {
     skill: "nasa-firms-fire-fetch",
     capability: "nasa-firms.active-fire",
     operations: ["fetch-area"],
@@ -195,7 +201,7 @@ test(
         };
         for (const name of Object.keys(environment)) {
           if (
-            /AIRNOW|BLUESKY|FEDERAL_REGISTER|GDELT|NASA|FIRMS|OPENAQ|OPEN_METEO|REGGOV|USGS|YOUTUBE|TIANGONG.*KEY/i.test(
+            /AIRNOW|BLUESKY|FEDERAL_REGISTER|GDELT|NASA|FIRMS|OPENAQ|OPEN_METEO|REGGOV|SEARCHAPI|SERPAPI|USGS|YOUTUBE|TIANGONG.*KEY/i.test(
               name,
             )
           ) {
@@ -294,7 +300,7 @@ test(
           const doctorEnvelope = JSON.parse(doctor.stdout);
           assert.equal(
             doctorEnvelope.status,
-            doctorBlocked ? "blocked" : "ready",
+            doctorBlocked ? "blocked" : pilot.optionalCredential ? "degraded" : "ready",
           );
           if (pilot.suspended) {
             assert.equal(manifest.availability?.status, "suspended");

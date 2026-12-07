@@ -156,6 +156,39 @@
       ]
     },
     {
+      "skillName": "google-patents-fetch",
+      "capabilityId": "google-patents.patents",
+      "capabilityVersion": "1.0.0",
+      "minimumCliVersion": "0.0.64",
+      "manifestDigest": "b9e208fb423126948092161394d124fec27d7d258286874826c881ab25d1055f",
+      "operations": [
+        {
+          "operationId": "download-pdf",
+          "operationVersion": "1.0.0",
+          "inputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-download-input.v1.json",
+          "inputSchemaDigest": "1180279c4b89742fa325121e6f86b6ac4d9847054e42ab39ec55bb212c5696f1",
+          "outputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-download-output.v1.json",
+          "outputSchemaDigest": "d50af3d87fa9e36df5595999c8de274589285bb241ddaedab6e4ad4401422bf2"
+        },
+        {
+          "operationId": "fetch-details",
+          "operationVersion": "1.0.0",
+          "inputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-details-input.v1.json",
+          "inputSchemaDigest": "515b57da7ba33a7198d85ae02d44f8a02498ce4ddec82a36a62325fdc329ba51",
+          "outputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-details-output.v1.json",
+          "outputSchemaDigest": "615b14f2d06ac967166fd042843aae6efb300847d8cc09cd8e7646538408838c"
+        },
+        {
+          "operationId": "search",
+          "operationVersion": "1.0.0",
+          "inputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-search-input.v1.json",
+          "inputSchemaDigest": "87b5b3ee75a51ee5d747cfce4f3a17e6ff793328ab413dcf19ed2ce790290bef",
+          "outputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-search-output.v1.json",
+          "outputSchemaDigest": "96816f77b0cdc652340fd6c2c7f81a1949f3e2f98e6d034c5dac5cd734882bbb"
+        }
+      ]
+    },
+    {
       "skillName": "nasa-firms-fire-fetch",
       "capabilityId": "nasa-firms.active-fire",
       "capabilityVersion": "1.0.0",

@@ -81,6 +81,17 @@ It does not silently replace DOC queries, reproduce DOC timelines, or join the
 three GDELT tables. Require `data describe gdelt.web-ngrams` from the same resolved
 CLI before using it; this does not assert that the extension is already published.
 
+The unified `google-patents-fetch` candidate Skill is likewise a
+post-migration atomic extension binding `google-patents.patents`
+(`download-pdf`, `fetch-details`, and `search`). It runs web-first with no
+required API keys (local Chromium headless search plus direct public microdata
+HTML and `patentimages` PDF acquisition) and optionally falls back to bounded
+`SEARCHAPI_API_KEY` or `SERPAPI_API_KEY` gateways when configured. It does not
+alter the 21-Skill EcoCouncil source inventory; combined provenance covers 23
+atomic data Skills (21 EcoCouncil sources plus 2 post-migration extensions).
+Require `data describe` and static `data doctor` from the same resolved CLI
+before running it.
+
 The current 0.0.61 candidate catalog keeps `gdelt.doc-search`,
 `usbr.project-records`, and `usbr.rise` discoverable but suspended after their
 production live gates failed; Auto Research therefore does not offer those

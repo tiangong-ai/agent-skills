@@ -17,8 +17,8 @@ checkPaths:
   - "*-search/**"
   - "*-download/**"
   - tiangong-auto-research/**
-lastReviewedAt: 2026-09-12
-lastReviewedCommit: c5f8fe3ff43313f69b8deb4d970261c4013c5310
+lastReviewedAt: 2026-12-07
+lastReviewedCommit: 25db71e95c2650ec6279529f236e41fb5ef6cb97
 ---
 
 # 原子数据 Skill 目标架构
@@ -31,7 +31,17 @@ DOC 不可用时，Agent 只有在 literal phrase 检索符合任务时才显式
 它不提供 DOC query/timeline 等价性；GKG、Events、Mentions 继续按语义独立选择。
 一次操作只覆盖一个明确分钟文件对，范围枚举和缺口说明由调用方负责，禁止将抽样分钟
 表述为完整日期。此项不改变原 EcoCouncil 21 个 source-fetch 的来源清单；当前候选
-兼容性 provenance 则覆盖这 21 项与新增项，共 22 个 Skill。
+兼容性 provenance 则覆盖这 21 项与两项迁移后新增扩展，共 23 个 Skill。
+
+## 迁移后扩展：Google Patents 网页优先统一原子能力
+
+`google-patents-fetch` 绑定单一 `google-patents.patents` 能力（`download-pdf`、
+`fetch-details`、`search`），属于独立薄语义 Skill。唯一 TypeScript 执行器位于
+Tiangong CLI，默认零密钥优先直连 `patents.google.com`（本地 Chromium 渲染搜索 +
+公开微数据 HTML 提取与 `patentimages` PDF 校验落盘），并在配置了可选
+`SEARCHAPI_API_KEY` / `SERPAPI_API_KEY` 时提供受控自动回退；不替代 KB 检索
+（`tiangong-kb-patent-search`）、OCR 解析（`document-granular-decompose`）或上层
+LCA 取证编排引擎。
 
 ## 决策
 
@@ -146,9 +156,9 @@ tiangong-ai data run <capability-id> <operation-id> --input <path|-> [--artifact
 Research 或显式上层调用者完成。
 
 Auto Research 已接入同一 CLI 内部数据服务：native discover packet 从 registry 动态投影
-`data:<capability-id>:<operation-id>`，当前二十个 connector 产生二十四个 operation；其中
-五个 suspended capability 的七个 operation 不进入 Research，实际可执行投影为十五个
-capability、十七个 operation，
+`data:<capability-id>:<operation-id>`，当前二十一个 connector 产生二十七个 operation；其中
+五个 suspended capability 的七个 operation 不进入 Research，实际可执行投影为十六个
+capability、二十个 operation，
 不在 orchestrator 中维护静态 provider 表。原子 Skill、独立 data 调用与 Research 共享
 相同核心结果/回执；Research 只额外负责 runtime/manifest binding、owner-only credential
 map、预算、来源/证据准入、永久 evidence/artifact、journal、handoff 和 review。这些状态

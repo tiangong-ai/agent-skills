@@ -1,0 +1,4 @@
+interface:
+  display_name: "Google Patents Fetch"
+  short_description: "Search patents, read claims/full text, and download PDFs web-first"
+  default_prompt: "Use $google-patents-fetch to search Google Patents, read full specification details, or download verified patent PDFs."

@@ -71,6 +71,14 @@ EcoCouncil 源 Skill。它调用 CLI 的单分钟 NGrams/TOC 文件检索；不�
 查询、不模拟 DOC 时间线，也不自动联查三表。使用前须由同一 resolved CLI 的
 `data describe gdelt.web-ngrams` 确认实际能力；这不表示功能已经发布。
 
+此外新增统一的 Google Patents 原子数据候选 Skill（`google-patents-fetch`），同样属于
+迁移后扩展，不改变原 EcoCouncil 21 项来源清单；当前兼容性 provenance 共覆盖 23 个
+原子数据 Skill（21 项源清单 + 2 项扩展）。它绑定统一后的 `google-patents.patents`
+能力（`download-pdf`、`fetch-details`、`search`），默认零密钥优先直连 Google Patents
+公开网页（本地 Chromium 渲染检索 + 公开微数据 HTML 与 `patentimages` PDF 提取），
+仅在显式指定或网页受阻时按可选配置回退到受限 `SEARCHAPI_API_KEY` / `SERPAPI_API_KEY`。
+使用前须通过同一 resolved CLI 的 `data describe` 与静态 `data doctor` 确认能力。
+
 当前 0.0.61 候选 catalog 将 `gdelt.doc-search`、`usbr.project-records` 与
 `usbr.rise` 保留为可发现但暂停执行，原因是 production live gate 未通过；Auto Research
 不会投影这些 operation。对应薄 Skill 与稳定 requirement 继续保留，供诊断和后续重新

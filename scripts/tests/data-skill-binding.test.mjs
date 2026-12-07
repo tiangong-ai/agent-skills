@@ -568,7 +568,78 @@ test("rejects undeclared requirement fields", () => {
 
 test("pilot data skills are thin, package-independent semantic entrypoints", () => {
   // Post-migration extensions do not change the 21-Skill EcoCouncil source inventory.
-  const extensions = [{ name: "gdelt-web-ngrams-search", capabilityId: "gdelt.web-ngrams", operations: [{ operationId: "search", inputKeys: ["fileTimestamp", "match", "phrases"] }] }];
+  const extensions = [
+    {
+      name: "gdelt-web-ngrams-search",
+      capabilityId: "gdelt.web-ngrams",
+      operations: [
+        {
+          operationId: "search",
+          inputKeys: ["fileTimestamp", "match", "phrases"],
+        },
+      ],
+    },
+    {
+      name: "google-patents-fetch",
+      capabilityId: "google-patents.patents",
+      operations: [
+        {
+          operationId: "download-pdf",
+          requiredFeatures: [
+            "google-patents.api-fallback",
+            "google-patents.pdf-verification",
+            "google-patents.web-primary",
+          ],
+          inputKeys: [
+            "language",
+            "maxFiles",
+            "maxTotalBytes",
+            "patentIds",
+            "provider",
+            "renderMode",
+          ],
+        },
+        {
+          operationId: "fetch-details",
+          requiredFeatures: [
+            "google-patents.api-fallback",
+            "google-patents.description-fetch",
+            "google-patents.web-primary",
+          ],
+          inputKeys: [
+            "includeDescription",
+            "language",
+            "maxDescriptionChars",
+            "patentId",
+            "provider",
+            "renderMode",
+          ],
+        },
+        {
+          operationId: "search",
+          requiredFeatures: [
+            "google-patents.api-fallback",
+            "google-patents.web-primary",
+          ],
+          inputKeys: [
+            "after",
+            "country",
+            "dups",
+            "language",
+            "maxPages",
+            "page",
+            "pageSize",
+            "patentType",
+            "provider",
+            "query",
+            "renderWaitMs",
+            "sort",
+            "status",
+          ],
+        },
+      ],
+    },
+  ];
   for (const pilot of [...PILOT_SKILLS, ...extensions]) {
     const root = resolve(REPOSITORY_ROOT, pilot.name);
     const requirementPath = resolve(

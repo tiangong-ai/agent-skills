@@ -70,6 +70,7 @@
                 "./tiangong-kb-sci-search",
                 "./tiangong-kb-report-search",
                 "./tiangong-kb-patent-search",
+                "./google-patents-fetch",
                 "./tiangong-auto-research",
                 "./tiangong-auto-research-workbuddy",
                 "./fetch-meta-to-kb",
