@@ -1,6 +1,6 @@
 ---
 name: google-patents-fetch
-description: Search global Google Patents, extract full claims and specification descriptions, and download structurally verified patent PDFs directly via patents.google.com (local Chromium headless rendering for search, HTTP microdata for details and PDF links) with optional bounded fallback to SEARCHAPI_API_KEY or SERPAPI_API_KEY. Use for patent discovery, technical full-text inspection, and PDF acquisition; do not use for CAPTCHA circumvention, OCR, or cross-source LCA synthesis.
+description: Search public Google Patents, read numbered claims and specification text, or download verified patent PDFs through the Tiangong CLI. Use for patent discovery, technical full-text inspection and PDF acquisition.
 ---
 
 # Google Patents Fetch
@@ -9,12 +9,6 @@ Use the unified CLI-owned `google-patents.patents` capability (`download-pdf`,
 `fetch-details`, and `search`). It runs web-first with zero required API keys
 and optionally routes to a configured bounded API key (`SEARCHAPI_API_KEY` or
 `SERPAPI_API_KEY`) when direct web access is unavailable or rate-limited.
-
-This Skill owns intent routing, directory discipline, and anti-abuse boundaries;
-the CLI TypeScript runtime owns local Chromium detection, 1.5s request pacing,
-`google-src-text` translation cleanup, traffic-challenge detection, API fallback
-routing, `%PDF-`/`%%EOF`/`pdf-lib` validation, transactional staging, and
-receipts.
 
 ## Before running
 
@@ -35,8 +29,8 @@ tiangong-ai data doctor google-patents.patents --json
 
 ### Operation 1: `download-pdf` (`operations[0]`)
 
-Requires an empty, non-symlink existing directory passed out-of-band via
-`--artifact-dir`. Never place any filesystem path inside request JSON. Defaults
+Use a fresh existing directory passed separately via
+`--artifact-dir`. Keep filesystem paths outside the request JSON. Defaults
 to `provider: "auto"` and `renderMode: "http"` against public Google Patents
 pages, falling back to a configured API key only if needed.
 
@@ -135,11 +129,14 @@ tiangong-ai data run google-patents.patents search \
   --input /absolute/path/to/search-request.json --json
 ```
 
-## Compliance and result boundaries
+## Interpreting results
 
-- If Google Patents returns a traffic verification challenge and no optional API
-  fallback key is configured, the CLI stops cleanly with `rate-limited`
-  (`userActionRequired: true`). Never attempt CAPTCHA solving or stealth evasion.
+- Read the status, missing items and errors before using the results. A partial
+  PDF batch can contain verified files. Its manifest identifies the files saved
+  and the publications still missing.
+- A traffic verification challenge can produce a `rate-limited` error. Stop
+  requests to that provider and follow the reported user action. For web-only
+  execution use `provider: "web"`.
 - Bounded search hits are candidate evidence rather than exhaustive
   freedom-to-operate clearance.
 - Scanned older patent PDFs pass structural checks without an embedded text
