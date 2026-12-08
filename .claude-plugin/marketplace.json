@@ -79,6 +79,7 @@
                 "./document-granular-decompose",
                 "./notebooklm-Invoke",
                 "./figshare-data-download",
+                "./web-resource-acquire",
                 "./domain-onboarding",
                 "./tsinghua-graduate-thesis"
             ]

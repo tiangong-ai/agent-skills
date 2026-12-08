@@ -13,8 +13,8 @@ checkPaths:
   - README.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-10-20
-lastReviewedCommit: 5e692461708a4e02c1012086a59d2bd75da99673
+lastReviewedAt: 2026-12-08
+lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
 ---
 
 # 天工 AI Skills
@@ -110,6 +110,10 @@ npm i skills -g
 - 安装天工 KB 导入工作流:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
+  ```
+- 安装渐进式网页与文件获取工具（HTTP 优先 → Headless Chromium → 本机有界面浏览器交接）:
+  ```bash
+  npx skills add https://github.com/tiangong-ai/agent-skills --skill web-resource-acquire
   ```
 - WorkBuddy/CodeBuddy 作为 producer 时，在 canonical orchestrator 旁安装薄适配 Skill:
   ```bash

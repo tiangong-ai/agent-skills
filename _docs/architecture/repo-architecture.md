@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 25db71e95c2650ec6279529f236e41fb5ef6cb97
+lastReviewedAt: 2026-12-08
+lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
 ---
 
 # Skills Repository Architecture
@@ -175,6 +175,14 @@ Poppler language-pack/font failures even when the child process exits zero, and
 may fall through to another explicit or discovered `pdftoppm` candidate. Its
 clean-container suite uses a privacy-safe embedded CID Type 0C Adobe-GB1 PDF and
 a real fault-injected Poppler library; it does not mock renderer stderr.
+
+`web-resource-acquire` is a native-Node TypeScript (zero Python, zero external
+dependencies) progressive acquisition skill for general web pages, EPDs,
+reports, and supplementary attachments. Each run isolates its CDP profile,
+download staging, and atomic `.acquire.json` provenance manifest under an
+explicit per-task `--out-dir` so concurrent multi-agent runs do not collide. It
+remains distinct from `academic-paper-download` (DOI-verified scholarly OA
+papers) and stateless CLI data connectors.
 
 ## Atomic Data Skills
 

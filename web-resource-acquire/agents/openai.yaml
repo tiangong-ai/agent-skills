@@ -1,0 +1,4 @@
+interface:
+  display_name: "Web Resource Acquire"
+  short_description: "Progressively acquire web pages, reports, EPDs, and SI files"
+  default_prompt: "Use $web-resource-acquire to progressively retrieve web pages or files (HTTP first, then isolated headless Chromium, then headed native browser handoff when login or verification is required) into an isolated output directory."
