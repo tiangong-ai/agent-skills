@@ -177,6 +177,99 @@ function readInstalledRequirement(consumer, pilot) {
   );
 }
 
+function resolveExampleRequests(skill, manifest) {
+  return [...skill.matchAll(/```json\n([\s\S]*?)\n```/g)].map((match) => {
+    const example = JSON.parse(match[1]);
+    const operation = manifest.operations.find(
+      (candidate) => candidate.operationId === example.operationId,
+    );
+    assert.ok(operation, `Missing example operation: ${example.operationId}`);
+    if (example.capabilityVersion === "<describe.manifest.capabilityVersion>") {
+      example.capabilityVersion = manifest.capabilityVersion;
+    }
+    if (
+      /^<describe\.manifest\.operations\[\d+\]\.operationVersion>$/.test(
+        example.operationVersion,
+      )
+    ) {
+      example.operationVersion = operation.operationVersion;
+    }
+    return example;
+  });
+}
+
+const VALIDATE_EXAMPLES = `
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+
+let sdkUrl;
+try {
+  sdkUrl = import.meta.resolve("@tiangong-ai/cli/data");
+} catch (error) {
+  throw new Error("The selected smoke CLI must export @tiangong-ai/cli/data for example validation.", { cause: error });
+}
+const { builtInDataRegistry } = await import(sdkUrl);
+const { Ajv2020 } = createRequire(sdkUrl)("ajv/dist/2020.js");
+const schema = JSON.parse(readFileSync(new URL("./schemas/run-request.v1.json", sdkUrl), "utf8"));
+const ajv = new Ajv2020({ allErrors: true, allowUnionTypes: true, strict: true, validateFormats: false });
+const validateRequest = ajv.compile(schema);
+for (const example of JSON.parse(readFileSync(0, "utf8"))) {
+  assert.equal(validateRequest(example), true, JSON.stringify(validateRequest.errors));
+  const connector = builtInDataRegistry.registered(example.capabilityId);
+  assert.ok(connector, example.capabilityId);
+  const operation = connector.operations.get(example.operationId);
+  assert.ok(operation, example.operationId);
+  assert.equal(example.capabilityVersion, connector.manifest.capabilityVersion);
+  assert.equal(example.operationVersion, operation.manifest.operationVersion);
+  assert.equal(operation.validateInput(example.input), true, JSON.stringify(operation.validateInput.errors));
+}
+`;
+
+test("Google Patents examples resolve exact versions by operation ID", () => {
+  const skill = readFileSync(
+    resolve(REPOSITORY_ROOT, "google-patents-fetch/SKILL.md"),
+    "utf8",
+  );
+  const manifest = {
+    capabilityVersion: "1.2.3",
+    operations: [
+      { operationId: "search", operationVersion: "1.4.0" },
+      { operationId: "download-pdf", operationVersion: "1.5.0" },
+      { operationId: "fetch-details", operationVersion: "1.6.0" },
+    ],
+  };
+  const examples = resolveExampleRequests(skill, manifest);
+  assert.deepEqual(
+    examples.map(({ operationId, capabilityVersion, operationVersion }) => ({
+      operationId,
+      capabilityVersion,
+      operationVersion,
+    })),
+    [
+      {
+        operationId: "download-pdf",
+        capabilityVersion: "1.2.3",
+        operationVersion: "1.5.0",
+      },
+      {
+        operationId: "fetch-details",
+        capabilityVersion: "1.2.3",
+        operationVersion: "1.6.0",
+      },
+      {
+        operationId: "search",
+        capabilityVersion: "1.2.3",
+        operationVersion: "1.4.0",
+      },
+    ],
+  );
+  assert.throws(
+    () => resolveExampleRequests(skill, { ...manifest, operations: [] }),
+    /Missing example operation: download-pdf/,
+  );
+});
+
 test(
   "copy and symlink installs verify requirements against the exact smoke CLI",
   { skip: !RUN_INSTALL_SMOKE },
@@ -210,6 +303,26 @@ test(
         }
         assert.equal(run("mkdir", ["-p", home]).status, 0);
         assert.equal(run("git", ["init", "-q"], { cwd: consumer }).status, 0);
+        const cliInstall = run(
+          "npm",
+          ["install", "--no-audit", "--no-fund", "--save-exact", CLI_PACKAGE],
+          { cwd: consumer, env: environment },
+        );
+        assert.equal(
+          cliInstall.status,
+          0,
+          cliInstall.stderr || cliInstall.stdout,
+        );
+        const cliManifest = JSON.parse(
+          readFileSync(
+            resolve(consumer, "node_modules/@tiangong-ai/cli/package.json"),
+            "utf8",
+          ),
+        );
+        assert.ok(
+          cliManifest.exports?.["./data"],
+          "The selected smoke CLI must export @tiangong-ai/cli/data for example validation.",
+        );
 
         for (const pilot of PILOTS) {
           const installArguments = [
@@ -255,18 +368,24 @@ test(
           assert.equal("generatedWithCliVersion" in requirement, false);
         }
 
-        const cli = ["--yes", "--package", CLI_PACKAGE, "--", "tiangong-ai"];
-        const version = run("npx", [...cli, "--version"], {
+        const cli = [
+          resolve(consumer, "node_modules/@tiangong-ai/cli/bin/tiangong-ai.js"),
+        ];
+        const version = run(process.execPath, [...cli, "--version"], {
           cwd: consumer,
           env: environment,
         });
         assert.equal(version.status, 0, version.stderr);
         assert.equal(version.stdout.trim(), CLI_VERSION);
 
-        const catalog = run("npx", [...cli, "data", "catalog", "--json"], {
-          cwd: consumer,
-          env: environment,
-        });
+        const catalog = run(
+          process.execPath,
+          [...cli, "data", "catalog", "--json"],
+          {
+            cwd: consumer,
+            env: environment,
+          },
+        );
         assert.equal(catalog.status, 0, catalog.stderr);
         assert.equal(
           JSON.parse(catalog.stdout).capabilities.length >= 19,
@@ -275,7 +394,7 @@ test(
 
         for (const pilot of PILOTS) {
           const describe = run(
-            "npx",
+            process.execPath,
             [...cli, "data", "describe", pilot.capability, "--json"],
             { cwd: consumer, env: environment },
           );
@@ -287,9 +406,34 @@ test(
             requirement: readInstalledRequirement(consumer, pilot),
             describe: describeEnvelope,
           });
+          if (pilot.skill === "google-patents-fetch") {
+            const skill = readFileSync(
+              resolve(consumer, ".agents/skills", pilot.skill, "SKILL.md"),
+              "utf8",
+            );
+            const examples = resolveExampleRequests(skill, manifest);
+            assert.deepEqual(
+              examples.map((example) => example.operationId).sort(),
+              [...pilot.operations].sort(),
+            );
+            const validation = run(
+              process.execPath,
+              ["--input-type=module", "--eval", VALIDATE_EXAMPLES],
+              {
+                cwd: consumer,
+                env: environment,
+                input: JSON.stringify(examples),
+              },
+            );
+            assert.equal(
+              validation.status,
+              0,
+              validation.stderr || validation.stdout,
+            );
+          }
 
           const doctor = run(
-            "npx",
+            process.execPath,
             [...cli, "data", "doctor", pilot.capability, "--json"],
             { cwd: consumer, env: environment },
           );
@@ -300,7 +444,11 @@ test(
           const doctorEnvelope = JSON.parse(doctor.stdout);
           assert.equal(
             doctorEnvelope.status,
-            doctorBlocked ? "blocked" : pilot.optionalCredential ? "degraded" : "ready",
+            doctorBlocked
+              ? "blocked"
+              : pilot.optionalCredential
+                ? "degraded"
+                : "ready",
           );
           if (pilot.suspended) {
             assert.equal(manifest.availability?.status, "suspended");
@@ -320,7 +468,7 @@ test(
             );
             assert.ok(operation, operationId);
             const blocked = run(
-              "npx",
+              process.execPath,
               [
                 ...cli,
                 "data",

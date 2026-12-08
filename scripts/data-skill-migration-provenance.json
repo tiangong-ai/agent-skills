@@ -1,6 +1,6 @@
 {
   "schemaVersion": "tiangong.data.skill-migration-provenance.v1",
-  "generatedWithCliVersion": "0.0.61",
+  "generatedWithCliVersion": "0.0.65",
   "skills": [
     {
       "skillName": "airnow-hourly-obs-fetch",
@@ -159,8 +159,8 @@
       "skillName": "google-patents-fetch",
       "capabilityId": "google-patents.patents",
       "capabilityVersion": "1.0.0",
-      "minimumCliVersion": "0.0.64",
-      "manifestDigest": "b9e208fb423126948092161394d124fec27d7d258286874826c881ab25d1055f",
+      "minimumCliVersion": "0.0.65",
+      "manifestDigest": "52af7db263e7227f791b27be26ef93edc3e283a682369037dee315e6570130ba",
       "operations": [
         {
           "operationId": "download-pdf",
@@ -168,7 +168,7 @@
           "inputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-download-input.v1.json",
           "inputSchemaDigest": "1180279c4b89742fa325121e6f86b6ac4d9847054e42ab39ec55bb212c5696f1",
           "outputSchemaId": "https://schemas.tiangong.ai/data/google-patents/patents-download-output.v1.json",
-          "outputSchemaDigest": "d50af3d87fa9e36df5595999c8de274589285bb241ddaedab6e4ad4401422bf2"
+          "outputSchemaDigest": "0113c7345d05c0a1e834a8c78e80d7970d4bb36e53ed46ec6bd92397a72641e2"
         },
         {
           "operationId": "fetch-details",
