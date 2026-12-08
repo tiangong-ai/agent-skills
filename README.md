@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-10-20
-lastReviewedCommit: 5e692461708a4e02c1012086a59d2bd75da99673
+lastReviewedAt: 2026-12-08
+lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
 ---
 
 # Tiangong AI Skills
@@ -123,6 +123,10 @@ npm i skills -g
 - Install the Tiangong KB ingest workflow:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
+  ```
+- Install the progressive web & file acquisition helper (HTTP → headless Chromium → headed native browser):
+  ```bash
+  npx skills add https://github.com/tiangong-ai/agent-skills --skill web-resource-acquire
   ```
 - For a WorkBuddy/CodeBuddy producer, install the thin adapter beside the
   canonical orchestrator:
