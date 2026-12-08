@@ -6,7 +6,7 @@
     },
     "metadata": {
         "description": "Tiangong AI skill collections for news and journal pipelines, public-opinion intelligence, environmental monitoring, knowledge-base workflows, email automation, file utilities, and engineering analysis",
-        "version": "1.0.0"
+        "version": "1.1.0"
     },
     "plugins": [
         {
@@ -70,6 +70,7 @@
                 "./tiangong-kb-sci-search",
                 "./tiangong-kb-report-search",
                 "./tiangong-kb-patent-search",
+                "./google-patents-fetch",
                 "./tiangong-auto-research",
                 "./tiangong-auto-research-workbuddy",
                 "./fetch-meta-to-kb",

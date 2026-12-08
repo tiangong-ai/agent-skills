@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "tiangong.data.skill-capability-requirement.v2",
+  "skillName": "google-patents-fetch",
+  "capabilityId": "google-patents.patents",
+  "capabilityContractVersion": "1",
+  "operations": {
+    "download-pdf": {
+      "contractVersion": "1",
+      "requiredFeatures": [
+        "google-patents.api-fallback",
+        "google-patents.pdf-verification",
+        "google-patents.web-primary"
+      ]
+    },
+    "fetch-details": {
+      "contractVersion": "1",
+      "requiredFeatures": [
+        "google-patents.api-fallback",
+        "google-patents.description-fetch",
+        "google-patents.web-primary"
+      ]
+    },
+    "search": {
+      "contractVersion": "1",
+      "requiredFeatures": [
+        "google-patents.api-fallback",
+        "google-patents.web-primary"
+      ]
+    }
+  }
+}

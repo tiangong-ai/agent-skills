@@ -15,8 +15,8 @@ checkPaths:
   - .github/workflows/docpact.yml
   - scripts/**
   - _docs/**
-lastReviewedAt: 2026-10-20
-lastReviewedCommit: 5e692461708a4e02c1012086a59d2bd75da99673
+lastReviewedAt: 2026-12-07
+lastReviewedCommit: 25db71e95c2650ec6279529f236e41fb5ef6cb97
 ---
 
 # Tiangong AI Skills Agent Contract

@@ -81,6 +81,13 @@ It does not silently replace DOC queries, reproduce DOC timelines, or join the
 three GDELT tables. Require `data describe gdelt.web-ngrams` from the same resolved
 CLI before using it; this does not assert that the extension is already published.
 
+`google-patents-fetch` searches Google Patents, retrieves claims and descriptions,
+and downloads verified PDFs through the `google-patents.patents` CLI capability.
+Web search uses local Chromium. Direct web access requires no key. A configured
+SearchAPI or SerpAPI credential enables optional fallback. Verify the installed
+capability with `data describe google-patents.patents --json`. The inventory
+covers 23 atomic data skills, including 21 EcoCouncil sources and two extensions.
+
 The current 0.0.61 candidate catalog keeps `gdelt.doc-search`,
 `usbr.project-records`, and `usbr.rise` discoverable but suspended after their
 production live gates failed; Auto Research therefore does not offer those
