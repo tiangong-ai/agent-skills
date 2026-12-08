@@ -124,7 +124,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
   ```
-- Install the progressive web & file acquisition helper (HTTP → headless Chromium → headed native browser):
+- Install the progressive web & file acquisition helper (HTTP → headless/CDP Chromium with SSRF guard, `--ai-targeted` Markdown & `--capture-network` → headed native browser / loopback `--cdp-url`):
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill web-resource-acquire
   ```

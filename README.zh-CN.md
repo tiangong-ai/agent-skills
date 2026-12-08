@@ -111,7 +111,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
   ```
-- 安装渐进式网页与文件获取工具（HTTP 优先 → Headless Chromium → 本机有界面浏览器交接）:
+- 安装渐进式网页与文件获取工具（HTTP 优先 → Headless/CDP 浏览器（含 SSRF 护栏、`--ai-targeted` Markdown 与 `--capture-network`）→ 本机有界面浏览器 / `--cdp-url` 接力）:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill web-resource-acquire
   ```

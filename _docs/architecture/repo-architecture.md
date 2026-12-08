@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-08
-lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
+lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
 ---
 
 # Skills Repository Architecture
@@ -178,11 +178,15 @@ a real fault-injected Poppler library; it does not mock renderer stderr.
 
 `web-resource-acquire` is a native-Node TypeScript (zero Python, zero external
 dependencies) progressive acquisition skill for general web pages, EPDs,
-reports, and supplementary attachments. Each run isolates its CDP profile,
-download staging, and atomic `.acquire.json` provenance manifest under an
-explicit per-task `--out-dir` so concurrent multi-agent runs do not collide. It
-remains distinct from `academic-paper-download` (DOI-verified scholarly OA
-papers) and stateless CLI data connectors.
+reports, and supplementary attachments. It enforces a default SSRF private/loopback/metadata
+IP guardrail (`PRIVATE_IP_BLOCKED`, opt-out via `--allow-private-ip`), optional
+`--ai-targeted` prompt-injection stripping + clean `.md` conversion, `--capture-network`
+CDP XHR/attachment candidate sniffing, and safe loopback `--cdp-url` attachment
+to a user-authorized browser (closing only its created tab). Each run isolates
+its CDP profile, download staging, and atomic `.acquire.json` provenance
+manifest under an explicit per-task `--out-dir` so concurrent multi-agent runs
+do not collide. It remains distinct from `academic-paper-download` (DOI-verified
+scholarly OA papers) and stateless CLI data connectors.
 
 ## Atomic Data Skills
 

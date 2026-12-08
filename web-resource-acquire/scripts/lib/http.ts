@@ -1,4 +1,6 @@
 import path from "node:path";
+import { htmlToCleanMarkdown } from "./markdown.ts";
+import { assertPublicUrl, SsrfBlockedError } from "./ssrf.ts";
 import type { AcquireAttempt, AcquireResult, FetchOptions } from "./types.ts";
 import {
   commitFileWithManifest,
@@ -72,6 +74,49 @@ async function readResponseWithLimit(
   return out;
 }
 
+const MAX_REDIRECT_HOPS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+async function fetchWithSsrfGuard(
+  initialUrl: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  allowPrivateIp: boolean,
+  onProgress: () => void,
+): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    await assertPublicUrl(currentUrl, { allowPrivateIp });
+
+    const response = await fetch(currentUrl, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers,
+    });
+    onProgress();
+
+    if (REDIRECT_STATUSES.has(response.status)) {
+      const location = response.headers.get("location");
+      if (!location) {
+        return { response, finalUrl: currentUrl };
+      }
+      if (hop === MAX_REDIRECT_HOPS) {
+        throw new Error(`Exceeded maximum redirects (${MAX_REDIRECT_HOPS}).`);
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      await response.body?.cancel().catch(() => undefined);
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return { response, finalUrl: response.url || currentUrl };
+  }
+
+  throw new Error(`Exceeded maximum redirects (${MAX_REDIRECT_HOPS}).`);
+}
+
 /**
  * Tier 1: Fast HTTP retrieval using native Node fetch.
  */
@@ -100,24 +145,49 @@ export async function runHttpAcquire(
 
   let response: Response;
   let bytesData: Uint8Array;
+  let resolvedFinalUrl = options.url;
 
   try {
-    response = await fetch(options.url, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "user-agent": DEFAULT_USER_AGENT,
-        accept:
-          "application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream,text/html,application/xhtml+xml,*/*;q=0.8",
-        "accept-language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
-        ...options.headers,
-      },
-    });
-    resetStallTimer();
+    const reqHeaders = {
+      "user-agent": DEFAULT_USER_AGENT,
+      accept:
+        "application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream,text/html,application/xhtml+xml,*/*;q=0.8",
+      "accept-language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
+      ...options.headers,
+    };
+    const fetched = await fetchWithSsrfGuard(
+      options.url,
+      reqHeaders,
+      controller.signal,
+      options.allowPrivateIp,
+      resetStallTimer,
+    );
+    response = fetched.response;
+    resolvedFinalUrl = fetched.finalUrl;
     bytesData = await readResponseWithLimit(response, options.maxBytes, resetStallTimer);
   } catch (err) {
     const durationMs = Date.now() - attemptStart;
+    if (err instanceof SsrfBlockedError) {
+      return {
+        status: "error",
+        runId,
+        requestedUrl: options.url,
+        modeRequested: options.mode,
+        modeUsed: "http",
+        errorCode: "PRIVATE_IP_BLOCKED",
+        reason: err.message,
+        attempts: [
+          {
+            mode: "http",
+            outcome: "error",
+            durationMs,
+            errorCode: "PRIVATE_IP_BLOCKED",
+            reason: err.message,
+          },
+        ],
+        timingsMs: { total: Date.now() - startedAtMs },
+      };
+    }
     const message = err instanceof Error ? err.message : String(err);
     const attempt: AcquireAttempt = {
       mode: "http",
@@ -143,7 +213,7 @@ export async function runHttpAcquire(
   }
 
   const durationMs = Date.now() - attemptStart;
-  const finalUrl = response.url || options.url;
+  const finalUrl = resolvedFinalUrl;
   const contentType = response.headers.get("content-type");
   const contentDisposition = response.headers.get("content-disposition");
   const httpStatus = response.status;
@@ -375,8 +445,13 @@ export async function runHttpAcquire(
       ".html",
     );
     const stem = path.posix.parse(baseName).name || "page";
+    const aiClean = options.aiTargeted
+      ? htmlToCleanMarkdown(html, finalUrl, { title, aiTargeted: true })
+      : null;
+    const outputText = aiClean ? aiClean.text : text;
     let htmlPath: string | undefined;
     let textPath: string | undefined;
+    let markdownPath: string | undefined;
     let linksPath: string | undefined;
     let manifestPath: string | undefined;
 
@@ -407,10 +482,19 @@ export async function runHttpAcquire(
       textPath = await writeAtomicallyInDir(
         options.outDir,
         `${stem}.txt`,
-        text + "\n",
+        outputText + "\n",
         runId,
         options.overwrite,
       );
+      if (aiClean) {
+        markdownPath = await writeAtomicallyInDir(
+          options.outDir,
+          `${stem}.md`,
+          aiClean.markdown,
+          runId,
+          options.overwrite,
+        );
+      }
       linksPath = await writeAtomicallyInDir(
         options.outDir,
         `${stem}.links.json`,
@@ -431,9 +515,11 @@ export async function runHttpAcquire(
         title,
         ...(htmlPath ? { htmlPath } : {}),
         ...(textPath ? { textPath } : {}),
+        ...(markdownPath ? { markdownPath } : {}),
         ...(linksPath ? { linksPath } : {}),
-        textPreview: text.slice(0, 1200),
-        textLength: text.length,
+        ...(aiClean ? { aiTargeted: true, strippedBlocks: aiClean.strippedBlocks } : {}),
+        textPreview: outputText.slice(0, 1200),
+        textLength: outputText.length,
         links,
       },
       ...(manifestPath ? { manifestPath } : {}),

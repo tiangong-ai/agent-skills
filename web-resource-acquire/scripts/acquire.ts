@@ -10,6 +10,7 @@ import {
   runHeadedInteractive,
 } from "./lib/headed.ts";
 import { runHttpAcquire } from "./lib/http.ts";
+import { validateLoopbackCdpUrl } from "./lib/ssrf.ts";
 import type {
   AcquireKind,
   AcquireMode,
@@ -48,6 +49,10 @@ Fetch options:
   --browser-bin <path>               Explicit Chrome/Chromium binary path
   --profile-dir <dir>                Dedicated isolated headed browser profile directory
   --browser-app <name>               macOS app name for native open (default: Google Chrome)
+  --cdp-url <url>                    Attach to user-started loopback CDP endpoint (http:// or ws:// on 127.0.0.1/localhost/[::1])
+  --ai-targeted                      Strip prompt-injection/hidden DOM & write clean Markdown (.md)
+  --capture-network                  Capture XHR/document network responses into networkResources & .network-links.json
+  --allow-private-ip                 Allow private/loopback/reserved IPs (SSRF guardrail blocks them by default)
   --header "Key: Value"              Extra HTTP header (repeatable)
   --log-file <abs-path>              Append non-secret JSONL execution log
   --no-save-page                     Do not save HTML/TXT/links files for page mode
@@ -235,6 +240,10 @@ async function handleFetch(argv: string[]): Promise<number> {
   let browserBin: string | undefined;
   let profileDir: string | undefined;
   let browserApp: string | undefined;
+  let cdpUrl: string | undefined;
+  let aiTargeted = false;
+  let captureNetwork = false;
+  let allowPrivateIp = false;
   let logFile: string | undefined;
   let savePage = true;
   let overwrite = false;
@@ -308,6 +317,14 @@ async function handleFetch(argv: string[]): Promise<number> {
       [profileDir, i] = takeValue(argv, i, flag);
     } else if (flag === "--browser-app") {
       [browserApp, i] = takeValue(argv, i, flag);
+    } else if (flag === "--cdp-url") {
+      [cdpUrl, i] = takeValue(argv, i, flag);
+    } else if (flag === "--ai-targeted") {
+      aiTargeted = true;
+    } else if (flag === "--capture-network") {
+      captureNetwork = true;
+    } else if (flag === "--allow-private-ip") {
+      allowPrivateIp = true;
     } else if (flag === "--log-file") {
       [logFile, i] = takeValue(argv, i, flag);
     } else if (flag === "--header") {
@@ -329,6 +346,15 @@ async function handleFetch(argv: string[]): Promise<number> {
 
   if (!url) throw new ArgError("fetch requires --url");
   if (!outDir) throw new ArgError("fetch requires --out-dir");
+
+  let validatedCdpUrl: string | undefined;
+  if (cdpUrl) {
+    try {
+      validatedCdpUrl = validateLoopbackCdpUrl(cdpUrl);
+    } catch (err) {
+      throw new ArgError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const options: FetchOptions = {
     url: validateHttpUrl(url),
@@ -352,6 +378,10 @@ async function handleFetch(argv: string[]): Promise<number> {
     browserBin,
     profileDir,
     browserApp,
+    cdpUrl: validatedCdpUrl,
+    aiTargeted,
+    captureNetwork,
+    allowPrivateIp,
     logFile,
     headers,
     savePage,
@@ -360,6 +390,9 @@ async function handleFetch(argv: string[]): Promise<number> {
   };
 
   if (mode === "http") {
+    if (options.cdpUrl) {
+      throw new ArgError("--cdp-url cannot be combined with --mode http");
+    }
     const res = await runHttpAcquire(options, runId, startedAtMs);
     return await emitResult(res, logFile, asJson);
   }
@@ -390,6 +423,11 @@ async function handleFetch(argv: string[]): Promise<number> {
       startedAtMs,
     });
     return await emitResult(res, logFile, asJson);
+  }
+
+  if (options.cdpUrl) {
+    const cdpRes = await runHeadlessAcquire(options, runId, startedAtMs);
+    return await emitResult(cdpRes, logFile, asJson);
   }
 
   // Progressive auto mode: HTTP -> Headless (if needed) -> Headed (when allowed or surfaced cleanly)
