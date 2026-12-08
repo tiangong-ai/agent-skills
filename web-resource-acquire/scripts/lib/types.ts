@@ -136,6 +136,7 @@ export interface FetchOptions {
   waitSelector?: string;
   waitMs: number;
   timeoutSec: number;
+  maxTotalSec?: number;
   maxBytes: number;
   allowHeaded: boolean;
   notify: boolean;

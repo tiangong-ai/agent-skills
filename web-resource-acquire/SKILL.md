@@ -41,10 +41,12 @@ SKILL_DIR="/absolute/path/to/web-resource-acquire"
 # Check Node + local browser readiness (no network)
 node "$SKILL_DIR/scripts/acquire.ts" doctor --json
 
-# Progressive acquisition for a file (PDF, XLSX, ZIP, etc.)
+# Progressive acquisition for a file (PDF, XLSX, ZIP, etc.; use --max-total-sec to cap slow trickling mirrors)
 node "$SKILL_DIR/scripts/acquire.ts" fetch \
   --url "https://example.org/epd-report.pdf" \
   --kind file \
+  --timeout-sec 30 \
+  --max-total-sec 90 \
   --out-dir "/abs/task/artifacts" \
   --json
 

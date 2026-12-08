@@ -128,7 +128,10 @@ export async function runHttpAcquire(
   const attemptStart = Date.now();
   const controller = new AbortController();
   const stallTimeoutMs = options.timeoutSec * 1000;
-  const hardCapMs = Math.max(stallTimeoutMs * 10, 600_000);
+  const hardCapMs =
+    options.maxTotalSec !== undefined
+      ? options.maxTotalSec * 1000
+      : Math.max(stallTimeoutMs * 10, 600_000);
 
   let stallHandle: ReturnType<typeof setTimeout> | undefined;
   let hardCapHandle: ReturnType<typeof setTimeout> | undefined;

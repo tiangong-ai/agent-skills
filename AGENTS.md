@@ -15,7 +15,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - scripts/**
   - _docs/**
-lastReviewedAt: 2026-12-08
+lastReviewedAt: 2026-12-09
 lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
 ---
 

@@ -13,7 +13,7 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-08
+lastReviewedAt: 2026-12-09
 lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
 ---
 
@@ -181,8 +181,9 @@ dependencies) progressive acquisition skill for general web pages, EPDs,
 reports, and supplementary attachments. It enforces a default SSRF private/loopback/metadata
 IP guardrail (`PRIVATE_IP_BLOCKED`, opt-out via `--allow-private-ip`), optional
 `--ai-targeted` prompt-injection stripping + clean `.md` conversion, `--capture-network`
-CDP XHR/attachment candidate sniffing, and safe loopback `--cdp-url` attachment
-to a user-authorized browser (closing only its created tab). Each run isolates
+CDP XHR/attachment candidate sniffing, `--max-total-sec` hard download cap override
+for slow trickling mirrors, `--url` shorthand routing to `fetch`, and safe loopback
+`--cdp-url` attachment to a user-authorized browser (closing only its created tab). Each run isolates
 its CDP profile, download staging, and atomic `.acquire.json` provenance
 manifest under an explicit per-task `--out-dir` so concurrent multi-agent runs
 do not collide. It remains distinct from `academic-paper-download` (DOI-verified

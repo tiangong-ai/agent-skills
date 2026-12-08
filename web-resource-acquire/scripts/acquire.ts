@@ -38,7 +38,8 @@ Fetch options:
   --click-text <text>                Visible link/button text to click in headless mode
   --wait-selector <css>              Wait for selector in headless mode
   --wait-ms <ms>                     Extra post-load settle time in ms (default: 800)
-  --timeout-sec <sec>                Request/navigation timeout in sec (default: 30)
+  --timeout-sec <sec>                Request/navigation/stall timeout in sec (default: 30)
+  --max-total-sec <sec>              Hard total download cap in sec (default: max(10*timeout-sec, 600))
   --max-bytes <n>                    Maximum payload bytes (default: 209715200)
   --allow-headed                     In auto mode, wait interactively in headed browser if escalated
   --notify                           Trigger native OS notification when human action is needed
@@ -230,6 +231,7 @@ async function handleFetch(argv: string[]): Promise<number> {
   let waitSelector: string | undefined;
   let waitMs = 800;
   let timeoutSec = 30;
+  let maxTotalSec: number | undefined;
   let maxBytes = 200 * 1024 * 1024;
   let allowHeaded = false;
   let notify = false;
@@ -293,6 +295,10 @@ async function handleFetch(argv: string[]): Promise<number> {
       const [val, nextIdx] = takeValue(argv, i, flag);
       i = nextIdx;
       timeoutSec = parsePositiveInt(val, flag);
+    } else if (flag === "--max-total-sec") {
+      const [val, nextIdx] = takeValue(argv, i, flag);
+      i = nextIdx;
+      maxTotalSec = parsePositiveInt(val, flag);
     } else if (flag === "--max-bytes") {
       const [val, nextIdx] = takeValue(argv, i, flag);
       i = nextIdx;
@@ -368,6 +374,7 @@ async function handleFetch(argv: string[]): Promise<number> {
     waitSelector,
     waitMs,
     timeoutSec,
+    maxTotalSec,
     maxBytes,
     allowHeaded,
     notify,
@@ -635,8 +642,15 @@ async function main(): Promise<void> {
     process.exitCode = await handleHeadedPrepare(rest);
   } else if (subcommand === "headed-finalize") {
     process.exitCode = await handleHeadedFinalize(rest);
+  } else if (
+    subcommand.startsWith("--") &&
+    [subcommand, ...rest].some((arg) => arg === "--url" || arg.startsWith("--url="))
+  ) {
+    process.exitCode = await handleFetch([subcommand, ...rest]);
   } else {
-    throw new ArgError(`Unknown subcommand: ${subcommand}`);
+    throw new ArgError(
+      `Unknown subcommand: ${subcommand}. Supported subcommands: doctor, fetch, headed-prepare, headed-finalize.`,
+    );
   }
 }
 

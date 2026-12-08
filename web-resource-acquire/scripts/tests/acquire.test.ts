@@ -954,3 +954,90 @@ test("--cdp-url attaches to loopback debugging browser safely without terminatin
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("Shorthand --url routes to fetch and unknown subcommand lists supported subcommands", async () => {
+  const srv = await startFixtureServer();
+  const root = await mkdtemp(path.join(os.tmpdir(), "wra-shorthand-"));
+  try {
+    const outDir = path.join(root, "pdf");
+    const okRes = await runAcquire([
+      "--url",
+      `${srv.baseUrl}/direct.pdf`,
+      "--kind",
+      "file",
+      "--allow-private-ip",
+      "--out-dir",
+      outDir,
+      "--json",
+    ]);
+    assert.equal(okRes.code, 0, okRes.stderr + okRes.stdout);
+    const okJson = JSON.parse(okRes.stdout);
+    assert.equal(okJson.status, "ok");
+    assert.equal(okJson.file.detectedFormat, "pdf");
+
+    const badRes = await runAcquire(["bogus", "--json"]);
+    assert.equal(badRes.code, 2);
+    const badJson = JSON.parse(badRes.stderr);
+    assert.equal(badJson.errorCode, "INVALID_ARGS");
+    assert.match(
+      badJson.reason,
+      /Supported subcommands: doctor, fetch, headed-prepare, headed-finalize/u,
+    );
+  } finally {
+    await srv.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("--max-total-sec aborts continuously trickling slow downloads within the hard cap", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "wra-maxcap-"));
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/pdf" });
+    res.write("%PDF-1.4\n");
+    timer = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write("0123456789abcdef");
+      }
+    }, 250);
+    res.on("close", () => {
+      if (timer) clearInterval(timer);
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+
+  try {
+    const t0 = Date.now();
+    const res = await runAcquire([
+      "fetch",
+      "--url",
+      `http://127.0.0.1:${addr.port}/trickle.pdf`,
+      "--mode",
+      "http",
+      "--kind",
+      "file",
+      "--timeout-sec",
+      "5",
+      "--max-total-sec",
+      "2",
+      "--allow-private-ip",
+      "--out-dir",
+      path.join(root, "out"),
+      "--json",
+    ]);
+    const elapsedMs = Date.now() - t0;
+    assert.equal(res.code, 3, res.stderr + res.stdout);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.status, "escalation_required");
+    assert.equal(parsed.errorCode, "HTTP_TRANSPORT_ERROR");
+    assert.match(parsed.reason, /exceeded hard cap \(2s\)/iu);
+    assert.ok(elapsedMs < 5000, `expected <5000ms abort, got ${elapsedMs}ms`);
+  } finally {
+    if (timer) clearInterval(timer);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -589,11 +589,12 @@ async function waitForDownloadWithStallTimeout(input: {
   downloadDonePromise: Promise<DownloadState>;
   downloadPath: string;
   stallTimeoutMs: number;
+  maxTotalMs?: number;
   maxBytes: number;
 }): Promise<DownloadState> {
-  const { downloads, downloadDonePromise, downloadPath, stallTimeoutMs, maxBytes } = input;
+  const { downloads, downloadDonePromise, downloadPath, stallTimeoutMs, maxTotalMs, maxBytes } = input;
   const waitStart = Date.now();
-  const hardCapMs = Math.max(stallTimeoutMs * 10, 600_000);
+  const hardCapMs = maxTotalMs ?? Math.max(stallTimeoutMs * 10, 600_000);
   let lastDirBytes = getDirTotalBytes(downloadPath);
   let lastDirActivityAtMs = Date.now();
   let earlyTerminal: DownloadState | undefined;
@@ -924,6 +925,7 @@ export async function runHeadlessAcquire(
         downloadDonePromise,
         downloadPath,
         stallTimeoutMs: timeoutMs,
+        maxTotalMs: options.maxTotalSec !== undefined ? options.maxTotalSec * 1000 : undefined,
         maxBytes: options.maxBytes,
       });
 

@@ -13,7 +13,7 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-08
+lastReviewedAt: 2026-12-09
 lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
 ---
 
@@ -124,7 +124,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
   ```
-- Install the progressive web & file acquisition helper (HTTP → headless/CDP Chromium with SSRF guard, `--ai-targeted` Markdown & `--capture-network` → headed native browser / loopback `--cdp-url`):
+- Install the progressive web & file acquisition helper (HTTP → headless/CDP Chromium with SSRF guard, `--max-total-sec` download cap, `--url` fetch shorthand, `--ai-targeted` Markdown & `--capture-network` → headed native browser / loopback `--cdp-url`):
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill web-resource-acquire
   ```
