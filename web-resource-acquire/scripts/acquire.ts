@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { handoffCommand } from "./lib/handoff-command.ts";
+import { evidenceUrl } from "./lib/transport.ts";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
@@ -50,13 +52,13 @@ Fetch options:
   --browser-bin <path>               Explicit Chrome/Chromium binary path
   --profile-dir <dir>                Dedicated isolated headed browser profile directory
   --browser-app <name>               macOS app name for native open (default: Google Chrome)
-  --cdp-url <url>                    Attach to user-started loopback CDP endpoint (http:// or ws:// on 127.0.0.1/localhost/[::1])
-  --ai-targeted                      Strip prompt-injection/hidden DOM & write clean Markdown (.md)
+  --cdp-url <url>                    Isolated loopback fixture attachment; signed-in sessions use manual handoff
+  --ai-targeted                      Extract Markdown with hidden-content and instruction heuristics
   --capture-network                  Capture XHR/document network responses into networkResources & .network-links.json
   --allow-private-ip                 Allow private/loopback/reserved IPs (SSRF guardrail blocks them by default)
   --header "Key: Value"              Extra HTTP header (repeatable)
   --log-file <abs-path>              Append non-secret JSONL execution log
-  --no-save-page                     Do not save HTML/TXT/links files for page mode
+  --no-save-page                     Return the page result without writing page artifacts
   --overwrite                        Overwrite existing filename in --out-dir
   --keep-tmp                         Keep temporary staging/snapshot artifacts
   --json                             Print structured JSON result
@@ -108,11 +110,14 @@ function parseNonNegativeInt(raw: string, flag: string): number {
 function parseHeader(raw: string, headers: Record<string, string>): void {
   const idx = raw.indexOf(":");
   if (idx <= 0) {
-    throw new ArgError(`Invalid --header value (expected "Key: Value"): ${raw}`);
+    throw new ArgError('Invalid --header value (expected "Key: Value").');
   }
   const key = raw.slice(0, idx).trim();
   const val = raw.slice(idx + 1).trim();
-  headers[key] = val;
+  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || /[^\t\x20-\x7e\x80-\xff]/.test(val)) {
+    throw new ArgError("Invalid HTTP header name or value.");
+  }
+  headers[key.toLowerCase()] = val;
 }
 
 function validateHttpUrl(rawUrl: string): string {
@@ -120,11 +125,12 @@ function validateHttpUrl(rawUrl: string): string {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new ArgError(`Invalid --url: ${rawUrl}`);
+    throw new ArgError("Invalid --url.");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new ArgError(`Only http:// and https:// URLs are supported (got: ${parsed.protocol})`);
   }
+  if (parsed.username || parsed.password) throw new ArgError("Embedded URL credentials are not accepted.");
   return parsed.toString();
 }
 
@@ -396,17 +402,25 @@ async function handleFetch(argv: string[]): Promise<number> {
     keepTmp,
   };
 
+  function emitFetchResult(result: AcquireResult): Promise<number> {
+    if (result.recommendedMode === "headed" && !result.snapshotPath) {
+      const urlArg = options.url === evidenceUrl(options.url) ? options.url : "<original URL>";
+      Object.assign(result, handoffCommand(["headed-prepare", "--url", urlArg, "--out-dir", options.outDir, "--json"]));
+    }
+    return emitResult(result, logFile, asJson);
+  }
+
   if (mode === "http") {
     if (options.cdpUrl) {
       throw new ArgError("--cdp-url cannot be combined with --mode http");
     }
     const res = await runHttpAcquire(options, runId, startedAtMs);
-    return await emitResult(res, logFile, asJson);
+    return await emitFetchResult(res);
   }
 
   if (mode === "headless") {
     const res = await runHeadlessAcquire(options, runId, startedAtMs);
-    return await emitResult(res, logFile, asJson);
+    return await emitFetchResult(res);
   }
 
   if (mode === "headed") {
@@ -420,6 +434,7 @@ async function handleFetch(argv: string[]): Promise<number> {
       filename: options.filename,
       parentDoi: options.parentDoi,
       notify: options.notify,
+      allowPrivateIp: options.allowPrivateIp,
       browserApp: options.browserApp,
       profileDir: options.profileDir,
       browserBin: options.browserBin,
@@ -429,34 +444,31 @@ async function handleFetch(argv: string[]): Promise<number> {
       keepTmp: options.keepTmp,
       startedAtMs,
     });
-    return await emitResult(res, logFile, asJson);
+    return await emitFetchResult(res);
   }
 
   if (options.cdpUrl) {
     const cdpRes = await runHeadlessAcquire(options, runId, startedAtMs);
-    return await emitResult(cdpRes, logFile, asJson);
+    return await emitFetchResult(cdpRes);
   }
 
   // Progressive auto mode: HTTP -> Headless (if needed) -> Headed (when allowed or surfaced cleanly)
   const httpRes = await runHttpAcquire(options, runId, startedAtMs);
   if (httpRes.status === "ok" || httpRes.status === "error") {
-    return await emitResult(httpRes, logFile, asJson);
+    return await emitFetchResult(httpRes);
   }
 
-  const headlessRes = await runHeadlessAcquire(
-    options,
-    runId,
-    startedAtMs,
-    httpRes.attempts,
-  );
+  const headlessRes = httpRes.recommendedMode === "headed"
+    ? httpRes
+    : await runHeadlessAcquire(options, runId, startedAtMs, httpRes.attempts);
   if (headlessRes.status === "ok" || headlessRes.status === "error") {
-    return await emitResult(headlessRes, logFile, asJson);
+    return await emitFetchResult(headlessRes);
   }
 
   if (options.allowHeaded) {
     const headedRes = await runHeadedInteractive({
       runId,
-      url: headlessRes.finalUrl ?? options.url,
+      url: options.url,
       outDir: options.outDir,
       watchDir: options.watchDir,
       expectedFilename: options.expectedFilename,
@@ -464,6 +476,7 @@ async function handleFetch(argv: string[]): Promise<number> {
       filename: options.filename,
       parentDoi: options.parentDoi,
       notify: options.notify,
+      allowPrivateIp: options.allowPrivateIp,
       browserApp: options.browserApp,
       profileDir: options.profileDir,
       browserBin: options.browserBin,
@@ -474,10 +487,10 @@ async function handleFetch(argv: string[]): Promise<number> {
       priorAttempts: headlessRes.attempts,
       startedAtMs,
     });
-    return await emitResult(headedRes, logFile, asJson);
+    return await emitFetchResult(headedRes);
   }
 
-  return await emitResult(headlessRes, logFile, asJson);
+  return await emitFetchResult(headlessRes);
 }
 
 async function handleHeadedPrepare(argv: string[]): Promise<number> {

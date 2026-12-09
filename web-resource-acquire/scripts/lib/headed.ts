@@ -1,3 +1,6 @@
+import { handoffCommand } from "./handoff-command.ts";
+import { assertPublicUrl } from "./ssrf.ts";
+import { evidenceUrl } from "./transport.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, rm, stat } from "node:fs/promises";
@@ -86,20 +89,20 @@ export function openInNativeBrowser(
     const fallback = spawnSync("open", [url], { encoding: "utf8", shell: false });
     return {
       opened: fallback.status === 0,
-      detail: fallback.status === 0 ? "Opened in default macOS browser" : fallback.stderr.trim(),
+      detail: fallback.status === 0 ? "Opened in default macOS browser" : fallback.stderr?.trim() || "Browser launcher failed.",
     };
   }
 
   if (process.platform === "win32") {
-    const res = spawnSync("cmd", ["/c", "start", "", url], {
+    const res = spawnSync("rundll32.exe", ["url.dll,FileProtocolHandler", url], {
       encoding: "utf8",
       shell: false,
     });
-    return { opened: res.status === 0, detail: res.status === 0 ? "Opened in default browser" : res.stderr.trim() };
+    return { opened: res.status === 0, detail: res.status === 0 ? "Opened in default browser" : res.stderr?.trim() || "Browser launcher failed." };
   }
 
   const res = spawnSync("xdg-open", [url], { encoding: "utf8", shell: false });
-  return { opened: res.status === 0, detail: res.status === 0 ? "Opened via xdg-open" : res.stderr.trim() };
+  return { opened: res.status === 0, detail: res.status === 0 ? "Opened via xdg-open" : res.stderr?.trim() || "Browser launcher failed." };
 }
 
 /**
@@ -149,6 +152,7 @@ export async function prepareHeadedHandoff(input: {
   expectedFilename?: string;
   open?: boolean;
   notify?: boolean;
+  allowPrivateIp?: boolean;
   browserApp?: string;
   profileDir?: string;
   browserBin?: string;
@@ -164,7 +168,7 @@ export async function prepareHeadedHandoff(input: {
     schemaVersion: "web-resource-acquire.snapshot.v1",
     runId: input.runId,
     createdAt: new Date().toISOString(),
-    requestedUrl: input.url,
+    requestedUrl: evidenceUrl(input.url),
     watchDir,
     ...(input.expectedFilename ? { expectedFilename: input.expectedFilename } : {}),
     entries,
@@ -180,6 +184,7 @@ export async function prepareHeadedHandoff(input: {
 
   let browserNote = "";
   if (input.open) {
+    await assertPublicUrl(input.url, { allowPrivateIp: input.allowPrivateIp === true });
     const opened = openInNativeBrowser(input.url, {
       browserApp: input.browserApp,
       profileDir: input.profileDir,
@@ -191,24 +196,23 @@ export async function prepareHeadedHandoff(input: {
   if (input.notify) {
     notifyHuman(
       "Web Resource Acquire - Action Needed",
-      `After signing in inside your browser, manually click Download / Save into:\n${watchDir}\n\nURL: ${input.url}\n(Agent cannot click inside your personal Chrome profile.)`,
+      `After signing in inside your browser, manually click Download / Save into:\n${watchDir}\n\nURL: ${evidenceUrl(input.url)}\n(Agent cannot click inside your personal Chrome profile.)`,
     );
   }
 
-  const expectedFlag = input.expectedFilename
-    ? ` --expected-filename ${JSON.stringify(input.expectedFilename)}`
-    : "";
+  const finalize = handoffCommand(["headed-finalize", "--out-dir", safeOutDir, "--snapshot", snapshotPath,
+    ...(input.expectedFilename ? ["--expected-filename", input.expectedFilename] : []), "--json"]);
 
   return {
     status: "awaiting_human",
     runId: input.runId,
-    requestedUrl: input.url,
+    requestedUrl: evidenceUrl(input.url),
     modeRequested: "headed",
     modeUsed: "headed",
-    reason: `After signing in inside your browser, manually click Download / Save into ${watchDir} (Agent cannot click inside your personal Chrome profile). For batch authorized downloads across multiple URLs, launch a dedicated non-default Chrome with --user-data-dir + --remote-debugging-port and pass --cdp-url.${browserNote ? ` (${browserNote})` : ""}`,
+    reason: `After signing in inside your browser, manually click Download / Save into ${watchDir} (Agent cannot click inside your personal Chrome profile).${browserNote ? ` (${browserNote})` : ""}`,
     snapshotPath,
     watchDir,
-    nextCommand: `node web-resource-acquire/scripts/acquire.ts headed-finalize --out-dir ${JSON.stringify(safeOutDir)} --snapshot ${JSON.stringify(snapshotPath)}${expectedFlag} --source-url ${JSON.stringify(input.url)} --json`,
+    ...finalize,
     attempts: [
       ...(input.priorAttempts ?? []),
       {
@@ -273,7 +277,7 @@ export async function finalizeHeadedDownload(input: {
       return {
         status: "error",
         runId: input.runId,
-        requestedUrl: sourceUrl,
+        requestedUrl: evidenceUrl(sourceUrl),
         modeRequested: "headed",
         modeUsed: "headed",
         errorCode: "PARTIAL_DOWNLOAD_FILE",
@@ -295,7 +299,7 @@ export async function finalizeHeadedDownload(input: {
       return {
         status: "awaiting_human",
         runId: input.runId,
-        requestedUrl: sourceUrl,
+        requestedUrl: evidenceUrl(sourceUrl),
         modeRequested: "headed",
         modeUsed: "headed",
         errorCode: "NO_NEW_DOWNLOAD_FOUND",
@@ -313,7 +317,7 @@ export async function finalizeHeadedDownload(input: {
       return {
         status: "error",
         runId: input.runId,
-        requestedUrl: sourceUrl,
+        requestedUrl: evidenceUrl(sourceUrl),
         modeRequested: "headed",
         modeUsed: "headed",
         errorCode: "AMBIGUOUS_DOWNLOAD_CANDIDATES",
@@ -330,7 +334,7 @@ export async function finalizeHeadedDownload(input: {
     return {
       status: "error",
       runId: input.runId,
-      requestedUrl: sourceUrl,
+      requestedUrl: evidenceUrl(sourceUrl),
       modeRequested: "headed",
       modeUsed: "headed",
       errorCode: "MISSING_FINALIZE_SOURCE",
@@ -348,7 +352,7 @@ export async function finalizeHeadedDownload(input: {
     return {
       status: "error",
       runId: input.runId,
-      requestedUrl: sourceUrl,
+      requestedUrl: evidenceUrl(sourceUrl),
       modeRequested: "headed",
       modeUsed: "headed",
       errorCode: "UNREADABLE_DOWNLOAD_FILE",
@@ -373,7 +377,7 @@ export async function finalizeHeadedDownload(input: {
     return {
       status: "error",
       runId: input.runId,
-      requestedUrl: sourceUrl,
+      requestedUrl: evidenceUrl(sourceUrl),
       modeRequested: "headed",
       modeUsed: "headed",
       errorCode: inspection.errorCode ?? "INVALID_FILE_PAYLOAD",
@@ -399,8 +403,8 @@ export async function finalizeHeadedDownload(input: {
     bytesData: fileBytes,
     manifest: {
       runId: input.runId,
-      requestedUrl: sourceUrl,
-      finalUrl: sourceUrl,
+      requestedUrl: evidenceUrl(sourceUrl),
+      finalUrl: evidenceUrl(sourceUrl),
       modeUsed: "headed",
       kind: "file",
       contentType: null,
@@ -419,8 +423,8 @@ export async function finalizeHeadedDownload(input: {
   return {
     status: "ok",
     runId: input.runId,
-    requestedUrl: sourceUrl,
-    finalUrl: sourceUrl,
+    requestedUrl: evidenceUrl(sourceUrl),
+    finalUrl: evidenceUrl(sourceUrl),
     modeRequested: "headed",
     modeUsed: "headed",
     file: {
@@ -450,6 +454,7 @@ export async function runHeadedInteractive(input: {
   filename?: string;
   parentDoi?: string;
   notify?: boolean;
+  allowPrivateIp?: boolean;
   browserApp?: string;
   profileDir?: string;
   browserBin?: string;
@@ -467,6 +472,7 @@ export async function runHeadedInteractive(input: {
     watchDir: input.watchDir,
     expectedFilename: input.expectedFilename,
     open: true,
+    allowPrivateIp: input.allowPrivateIp,
     notify: input.notify,
     browserApp: input.browserApp,
     profileDir: input.profileDir,
