@@ -533,7 +533,7 @@ export async function runHttpAcquire(
           durationMs,
           httpStatus,
           errorCode: inspection.errorCode ?? "INVALID_FILE_PAYLOAD",
-          reason: inspection.reason,
+          ...(inspection.reason ? { reason: inspection.reason } : {}),
         },
       ],
       timingsMs: { total: Date.now() - startedAtMs },

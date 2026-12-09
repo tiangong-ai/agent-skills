@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { PathLike } from "node:fs";
 import fsPromises, {
   mkdtemp,
   mkdir,
@@ -447,7 +448,7 @@ test("a filesystem failure during page publication restores every previous compa
     const renameMock = t.mock.method(
       fsPromises,
       "rename",
-      async (source, target) => {
+      async (source: PathLike, target: PathLike) => {
         if (!failed && target === previous.linksPath) {
           failed = true;
           throw Object.assign(new Error("Fixture disk write failed"), {
@@ -558,7 +559,7 @@ test("case and Unicode filename aliases share the same page reservation", async 
       const renameMock = t.mock.method(
         fsPromises,
         "rename",
-        async (source, target) => {
+        async (source: PathLike, target: PathLike) => {
           if (target === firstPath) {
             enter!();
             await gate;
