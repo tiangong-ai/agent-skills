@@ -1,9 +1,11 @@
 import path from "node:path";
 import { htmlToCleanMarkdown } from "./markdown.ts";
-import { assertPublicUrl, SsrfBlockedError } from "./ssrf.ts";
+import { evidenceUrl, requestPinned } from "./transport.ts";
+import { SsrfBlockedError } from "./ssrf.ts";
 import type { AcquireAttempt, AcquireResult, FetchOptions } from "./types.ts";
 import {
   commitFileWithManifest,
+  commitPageWithManifest,
   deriveFilenameFromResponse,
   detectChallengeInHtml,
   detectSoftNotFoundInHtml,
@@ -12,7 +14,6 @@ import {
   inspectFileBytes,
   isLikelyJsShell,
   normalizeExtension,
-  writeAtomicallyInDir,
 } from "./validate.ts";
 
 const DEFAULT_USER_AGENT =
@@ -39,6 +40,7 @@ async function readResponseWithLimit(
   if (contentLen) {
     const parsed = Number(contentLen);
     if (Number.isFinite(parsed) && parsed > maxBytes) {
+      await response.body?.cancel();
       throw new Error(`Response Content-Length (${parsed}) exceeds maxBytes (${maxBytes}).`);
     }
   }
@@ -86,15 +88,15 @@ async function fetchWithSsrfGuard(
 ): Promise<{ response: Response; finalUrl: string }> {
   let currentUrl = initialUrl;
 
+  const defaults = {
+    "user-agent": DEFAULT_USER_AGENT,
+    accept: "application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream,text/html,application/xhtml+xml,*/*;q=0.8",
+    "accept-language": "en-US,en;q=0.9,zh;q=0.7",
+  };
+  let includeCustomHeaders = true;
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    await assertPublicUrl(currentUrl, { allowPrivateIp });
-
-    const response = await fetch(currentUrl, {
-      method: "GET",
-      redirect: "manual",
-      signal,
-      headers,
-    });
+    const response = await requestPinned(currentUrl,
+      includeCustomHeaders ? { ...defaults, ...headers } : defaults, signal, allowPrivateIp);
     onProgress();
 
     if (REDIRECT_STATUSES.has(response.status)) {
@@ -102,11 +104,12 @@ async function fetchWithSsrfGuard(
       if (!location) {
         return { response, finalUrl: currentUrl };
       }
+      await response.body?.cancel().catch(() => undefined);
       if (hop === MAX_REDIRECT_HOPS) {
         throw new Error(`Exceeded maximum redirects (${MAX_REDIRECT_HOPS}).`);
       }
       const nextUrl = new URL(location, currentUrl).toString();
-      await response.body?.cancel().catch(() => undefined);
+      if (new URL(nextUrl).origin !== new URL(currentUrl).origin) includeCustomHeaders = false;
       currentUrl = nextUrl;
       continue;
     }
@@ -151,16 +154,9 @@ export async function runHttpAcquire(
   let resolvedFinalUrl = options.url;
 
   try {
-    const reqHeaders = {
-      "user-agent": DEFAULT_USER_AGENT,
-      accept:
-        "application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream,text/html,application/xhtml+xml,*/*;q=0.8",
-      "accept-language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
-      ...options.headers,
-    };
     const fetched = await fetchWithSsrfGuard(
       options.url,
-      reqHeaders,
+      options.headers,
       controller.signal,
       options.allowPrivateIp,
       resetStallTimer,
@@ -174,7 +170,7 @@ export async function runHttpAcquire(
       return {
         status: "error",
         runId,
-        requestedUrl: options.url,
+        requestedUrl: evidenceUrl(options.url),
         modeRequested: options.mode,
         modeUsed: "http",
         errorCode: "PRIVATE_IP_BLOCKED",
@@ -191,7 +187,8 @@ export async function runHttpAcquire(
         timingsMs: { total: Date.now() - startedAtMs },
       };
     }
-    const message = err instanceof Error ? err.message : String(err);
+    const cause = controller.signal.aborted ? controller.signal.reason : err;
+    const message = cause instanceof Error ? cause.message : String(cause);
     const attempt: AcquireAttempt = {
       mode: "http",
       outcome: "escalation_required",
@@ -202,7 +199,7 @@ export async function runHttpAcquire(
     return {
       status: "escalation_required",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       modeRequested: options.mode,
       recommendedMode: "headless",
       errorCode: "HTTP_TRANSPORT_ERROR",
@@ -216,7 +213,7 @@ export async function runHttpAcquire(
   }
 
   const durationMs = Date.now() - attemptStart;
-  const finalUrl = resolvedFinalUrl;
+  const finalUrl = evidenceUrl(resolvedFinalUrl);
   const contentType = response.headers.get("content-type");
   const contentDisposition = response.headers.get("content-disposition");
   const httpStatus = response.status;
@@ -236,7 +233,7 @@ export async function runHttpAcquire(
     return {
       status: "escalation_required",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       finalUrl,
       modeRequested: options.mode,
       recommendedMode: "headed",
@@ -252,7 +249,7 @@ export async function runHttpAcquire(
     const htmlPreview = Buffer.from(bytesData.subarray(0, 65536)).toString("utf8");
     const { title } = extractTextAndTitleFromHtml(htmlPreview);
     const challenge = detectChallengeInHtml(htmlPreview, title, finalUrl, httpStatus);
-    const recommendedMode = challenge.kind === "captcha" || challenge.kind === "auth" ? "headed" : "headless";
+    const recommendedMode = httpStatus === 429 || challenge.kind === "captcha" || challenge.kind === "auth" || challenge.kind === "waf" ? "headed" : "headless";
     const attempt: AcquireAttempt = {
       mode: "http",
       outcome: "escalation_required",
@@ -264,7 +261,7 @@ export async function runHttpAcquire(
     return {
       status: "escalation_required",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       finalUrl,
       modeRequested: options.mode,
       recommendedMode,
@@ -288,12 +285,23 @@ export async function runHttpAcquire(
     return {
       status: "error",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       finalUrl,
       modeRequested: options.mode,
       errorCode: "HTTP_NOT_FOUND",
       reason: `HTTP status ${httpStatus} Not Found returned by server.`,
       attempts: [attempt],
+      timingsMs: { total: Date.now() - startedAtMs },
+    };
+  }
+
+  if (!response.ok) {
+    const errorCode = `HTTP_${httpStatus}`;
+    return {
+      status: "error", runId, requestedUrl: evidenceUrl(options.url), finalUrl,
+      modeRequested: options.mode, modeUsed: "http", errorCode,
+      reason: `HTTP ${httpStatus} returned by server.`,
+      attempts: [{ mode: "http", outcome: "error", httpStatus, durationMs, errorCode }],
       timingsMs: { total: Date.now() - startedAtMs },
     };
   }
@@ -304,22 +312,38 @@ export async function runHttpAcquire(
       ? normalizeExtension(path.posix.extname(new URL(finalUrl).pathname))
       : null);
 
-  const inspectExt = options.kind === "file" ? (hintedExt ?? ".pdf") : hintedExt;
+  const inspectExt = hintedExt ?? (contentDisposition
+    ? normalizeExtension(path.extname(deriveFilenameFromResponse(finalUrl, contentDisposition, contentType)))
+    : null);
   const inspection = inspectFileBytes(bytesData, inspectExt, contentType);
+
+  const needsBrowser = Boolean(options.clickSelector || options.clickText || options.waitSelector || options.captureNetwork);
+  function browserRequired(discoveredLinks?: AcquireResult["discoveredLinks"]): AcquireResult {
+    const errorCode = "INTERACTION_REQUIRED";
+    return {
+      status: "escalation_required", runId, requestedUrl: evidenceUrl(options.url), finalUrl,
+      modeRequested: options.mode, recommendedMode: "headless", errorCode,
+      reason: "The requested interaction or network capture requires the browser.",
+      ...(discoveredLinks ? { discoveredLinks } : {}),
+      attempts: [{ mode: "http", outcome: "escalation_required", durationMs, httpStatus, errorCode }],
+      timingsMs: { total: Date.now() - startedAtMs },
+    };
+  }
+  if (!inspection.isHtml && needsBrowser) return browserRequired();
 
   if (inspection.isHtml) {
     const html = Buffer.from(bytesData).toString("utf8");
     const { title, text } = extractTextAndTitleFromHtml(html);
     const challenge = detectChallengeInHtml(html, title, finalUrl, httpStatus);
-    const links = extractLinksFromHtml(html, finalUrl);
+    const links = extractLinksFromHtml(html, resolvedFinalUrl).map(link => ({ ...link, href: evidenceUrl(link.href) }));
 
     if (challenge.detected) {
       const recommendedMode =
-        challenge.kind === "captcha" || challenge.kind === "auth" ? "headed" : "headless";
+        challenge.kind === "captcha" || challenge.kind === "auth" || challenge.kind === "waf" ? "headed" : "headless";
       return {
         status: "escalation_required",
         runId,
-        requestedUrl: options.url,
+        requestedUrl: evidenceUrl(options.url),
         finalUrl,
         modeRequested: options.mode,
         recommendedMode,
@@ -348,7 +372,7 @@ export async function runHttpAcquire(
       return {
         status: "error",
         runId,
-        requestedUrl: options.url,
+        requestedUrl: evidenceUrl(options.url),
         finalUrl,
         modeRequested: options.mode,
         errorCode,
@@ -372,7 +396,7 @@ export async function runHttpAcquire(
       return {
         status: "escalation_required",
         runId,
-        requestedUrl: options.url,
+        requestedUrl: evidenceUrl(options.url),
         finalUrl,
         modeRequested: options.mode,
         recommendedMode: "headless",
@@ -393,35 +417,13 @@ export async function runHttpAcquire(
       };
     }
 
-    if (options.clickSelector || options.clickText) {
-      return {
-        status: "escalation_required",
-        runId,
-        requestedUrl: options.url,
-        finalUrl,
-        modeRequested: options.mode,
-        recommendedMode: "headless",
-        errorCode: "INTERACTION_REQUIRED",
-        reason: "Interactive click option requested; escalating to headless browser.",
-        discoveredLinks: links.slice(0, 20),
-        attempts: [
-          {
-            mode: "http",
-            outcome: "escalation_required",
-            durationMs,
-            httpStatus,
-            errorCode: "INTERACTION_REQUIRED",
-          },
-        ],
-        timingsMs: { total: Date.now() - startedAtMs },
-      };
-    }
+    if (needsBrowser) return browserRequired(links.slice(0, 20));
 
     if (isLikelyJsShell(html, text) || (text.trim().length < 40 && links.length === 0)) {
       return {
         status: "escalation_required",
         runId,
-        requestedUrl: options.url,
+        requestedUrl: evidenceUrl(options.url),
         finalUrl,
         modeRequested: options.mode,
         recommendedMode: "headless",
@@ -458,16 +460,19 @@ export async function runHttpAcquire(
     let linksPath: string | undefined;
     let manifestPath: string | undefined;
 
-    if (options.savePage || options.kind === "page" || options.kind === "auto") {
-      const committed = await commitFileWithManifest({
+    if (options.savePage) {
+      const committed = await commitPageWithManifest({
         outDir: options.outDir,
         targetFilename: `${stem}.html`,
         runId,
         overwrite: options.overwrite,
         bytesData,
+        text: outputText,
+        markdown: aiClean?.markdown,
+        links,
         manifest: {
           runId,
-          requestedUrl: options.url,
+          requestedUrl: evidenceUrl(options.url),
           finalUrl,
           modeUsed: "http",
           kind: "page",
@@ -482,35 +487,15 @@ export async function runHttpAcquire(
       });
       htmlPath = committed.savedPath;
       manifestPath = committed.manifestPath;
-      textPath = await writeAtomicallyInDir(
-        options.outDir,
-        `${stem}.txt`,
-        outputText + "\n",
-        runId,
-        options.overwrite,
-      );
-      if (aiClean) {
-        markdownPath = await writeAtomicallyInDir(
-          options.outDir,
-          `${stem}.md`,
-          aiClean.markdown,
-          runId,
-          options.overwrite,
-        );
-      }
-      linksPath = await writeAtomicallyInDir(
-        options.outDir,
-        `${stem}.links.json`,
-        JSON.stringify(links, null, 2) + "\n",
-        runId,
-        options.overwrite,
-      );
+      textPath = committed.textPath;
+      markdownPath = committed.markdownPath;
+      linksPath = committed.linksPath;
     }
 
     return {
       status: "ok",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       finalUrl,
       modeRequested: options.mode,
       modeUsed: "http",
@@ -535,7 +520,7 @@ export async function runHttpAcquire(
     return {
       status: "escalation_required",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       finalUrl,
       modeRequested: options.mode,
       recommendedMode: "headless",
@@ -571,7 +556,7 @@ export async function runHttpAcquire(
     bytesData,
     manifest: {
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       finalUrl,
       modeUsed: "http",
       kind: "file",
@@ -588,7 +573,7 @@ export async function runHttpAcquire(
   return {
     status: "ok",
     runId,
-    requestedUrl: options.url,
+    requestedUrl: evidenceUrl(options.url),
     finalUrl,
     modeRequested: options.mode,
     modeUsed: "http",

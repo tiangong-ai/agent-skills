@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
   copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -11,11 +12,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { inspectOleFormat, inspectZipFormat } from "./container-formats.ts";
 import type {
   AcquireManifest,
   ChallengeSignal,
   ExtractedLink,
   FileInspectionResult,
+  NetworkResourceEntry,
 } from "./types.ts";
 
 const DOCUMENT_EXTENSIONS = new Set([
@@ -186,6 +189,45 @@ export function inspectFileBytes(
 
   const normalizedExpected = normalizeExtension(expectedExt);
   const ct = contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
+  const acceptFormat = (detectedFormat: string): FileInspectionResult => {
+    const expectedFormats: Record<string, string[]> = {
+      ".pdf": ["pdf"],
+      ".zip": ["zip", "xlsx", "docx", "pptx", "ods", "odt"],
+      ".xlsx": ["xlsx"],
+      ".docx": ["docx"],
+      ".pptx": ["pptx"],
+      ".ods": ["ods"],
+      ".odt": ["odt"],
+      ".xls": ["xls"],
+      ".doc": ["doc"],
+      ".ppt": ["ppt"],
+      ".png": ["png"],
+      ".jpg": ["jpeg"],
+      ".jpeg": ["jpeg"],
+      ".gif": ["gif"],
+      ".webp": ["webp"],
+      ".csv": ["csv"],
+      ".tsv": ["tsv"],
+      ".txt": ["txt"],
+      ".md": ["md"],
+      ".json": ["json"],
+      ".xml": ["xml"],
+    };
+    const allowed = normalizedExpected
+      ? expectedFormats[normalizedExpected]
+      : undefined;
+    if (allowed && !allowed.includes(detectedFormat)) {
+      return {
+        ok: false,
+        detectedFormat,
+        isHtml: false,
+        bytes,
+        errorCode: "FORMAT_MISMATCH",
+        reason: `Expected ${normalizedExpected} but payload is ${detectedFormat}.`,
+      };
+    }
+    return { ok: true, detectedFormat, isHtml: false, bytes };
+  };
 
   const isPdfHeader =
     bytes >= 5 &&
@@ -197,7 +239,9 @@ export function inspectFileBytes(
 
   if (isPdfHeader) {
     const tailLen = Math.min(bytes, 2048);
-    const tailText = Buffer.from(buf.subarray(bytes - tailLen)).toString("latin1");
+    const tailText = Buffer.from(buf.subarray(bytes - tailLen)).toString(
+      "latin1",
+    );
     if (!tailText.includes("%%EOF")) {
       return {
         ok: false,
@@ -218,27 +262,32 @@ export function inspectFileBytes(
         reason: `Expected ${normalizedExpected} but payload is PDF.`,
       };
     }
-    return { ok: true, detectedFormat: "pdf", isHtml: false, bytes };
+    return acceptFormat("pdf");
   }
 
   const isZip =
     bytes >= 4 &&
     buf[0] === 0x50 &&
     buf[1] === 0x4b &&
-    ((buf[2] === 0x03 && buf[3] === 0x04) || (buf[2] === 0x05 && buf[3] === 0x06));
+    ((buf[2] === 0x03 && buf[3] === 0x04) ||
+      (buf[2] === 0x05 && buf[3] === 0x06));
 
   if (isZip) {
-    let detectedFormat = "zip";
-    if (normalizedExpected === ".xlsx" || normalizedExpected === ".docx" || normalizedExpected === ".pptx" || normalizedExpected === ".ods" || normalizedExpected === ".odt") {
-      detectedFormat = normalizedExpected.slice(1);
-    } else if (ct.includes("spreadsheetml")) {
-      detectedFormat = "xlsx";
-    } else if (ct.includes("wordprocessingml")) {
-      detectedFormat = "docx";
-    } else if (ct.includes("presentationml")) {
-      detectedFormat = "pptx";
+    try {
+      return acceptFormat(inspectZipFormat(buf));
+    } catch (error) {
+      return {
+        ok: false,
+        detectedFormat: "zip",
+        isHtml: false,
+        bytes,
+        errorCode: "INVALID_ZIP_STRUCTURE",
+        reason:
+          error instanceof Error
+            ? error.message
+            : "ZIP package structure is invalid.",
+      };
     }
-    return { ok: true, detectedFormat, isHtml: false, bytes };
   }
 
   const isOle2 =
@@ -253,11 +302,21 @@ export function inspectFileBytes(
     buf[7] === 0xe1;
 
   if (isOle2) {
-    const detectedFormat =
-      normalizedExpected === ".xls" || normalizedExpected === ".doc" || normalizedExpected === ".ppt"
-        ? normalizedExpected.slice(1)
-        : "ole2";
-    return { ok: true, detectedFormat, isHtml: false, bytes };
+    try {
+      return acceptFormat(inspectOleFormat(buf));
+    } catch (error) {
+      return {
+        ok: false,
+        detectedFormat: "ole2",
+        isHtml: false,
+        bytes,
+        errorCode: "INVALID_OLE_STRUCTURE",
+        reason:
+          error instanceof Error
+            ? error.message
+            : "OLE package structure is invalid.",
+      };
+    }
   }
 
   const isPng =
@@ -266,20 +325,25 @@ export function inspectFileBytes(
     buf[1] === 0x50 &&
     buf[2] === 0x4e &&
     buf[3] === 0x47;
-  if (isPng) return { ok: true, detectedFormat: "png", isHtml: false, bytes };
+  if (isPng) return acceptFormat("png");
 
-  const isJpeg = bytes >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  if (isJpeg) return { ok: true, detectedFormat: "jpeg", isHtml: false, bytes };
+  const isJpeg =
+    bytes >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (isJpeg) return acceptFormat("jpeg");
 
   const isGif =
-    bytes >= 4 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
-  if (isGif) return { ok: true, detectedFormat: "gif", isHtml: false, bytes };
+    bytes >= 4 &&
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38;
+  if (isGif) return acceptFormat("gif");
 
   const isWebp =
     bytes >= 12 &&
     Buffer.from(buf.subarray(0, 4)).toString("ascii") === "RIFF" &&
     Buffer.from(buf.subarray(8, 12)).toString("ascii") === "WEBP";
-  if (isWebp) return { ok: true, detectedFormat: "webp", isHtml: false, bytes };
+  if (isWebp) return acceptFormat("webp");
 
   const headText = Buffer.from(buf.subarray(0, Math.min(bytes, 4096)))
     .toString("utf8")
@@ -295,7 +359,11 @@ export function inspectFileBytes(
     ct === "application/xhtml+xml";
 
   if (looksHtml) {
-    if (normalizedExpected && normalizedExpected !== ".html" && normalizedExpected !== ".htm") {
+    if (
+      normalizedExpected &&
+      normalizedExpected !== ".html" &&
+      normalizedExpected !== ".htm"
+    ) {
       return {
         ok: false,
         detectedFormat: "html",
@@ -321,7 +389,9 @@ export function inspectFileBytes(
 
   if (
     normalizedExpected &&
-    [".xlsx", ".docx", ".pptx", ".zip", ".ods", ".odt"].includes(normalizedExpected)
+    [".xlsx", ".docx", ".pptx", ".zip", ".ods", ".odt"].includes(
+      normalizedExpected,
+    )
   ) {
     return {
       ok: false,
@@ -334,24 +404,24 @@ export function inspectFileBytes(
   }
 
   if (normalizedExpected && TEXT_EXTENSIONS.has(normalizedExpected)) {
-    return { ok: true, detectedFormat: normalizedExpected.slice(1), isHtml: false, bytes };
+    return acceptFormat(normalizedExpected.slice(1));
   }
 
-  if (ct === "text/csv") return { ok: true, detectedFormat: "csv", isHtml: false, bytes };
-  if (ct === "application/json") return { ok: true, detectedFormat: "json", isHtml: false, bytes };
+  if (ct === "text/csv") return acceptFormat("csv");
+  if (ct === "application/json") return acceptFormat("json");
   if (ct === "application/xml" || ct === "text/xml") {
-    return { ok: true, detectedFormat: "xml", isHtml: false, bytes };
+    return acceptFormat("xml");
   }
-  if (ct === "text/plain") return { ok: true, detectedFormat: "txt", isHtml: false, bytes };
+  if (ct === "text/plain") return acceptFormat("txt");
 
   if (headText.startsWith("{") || headText.startsWith("[")) {
-    return { ok: true, detectedFormat: "json", isHtml: false, bytes };
+    return acceptFormat("json");
   }
   if (headText.startsWith("<?xml")) {
-    return { ok: true, detectedFormat: "xml", isHtml: false, bytes };
+    return acceptFormat("xml");
   }
 
-  return { ok: true, detectedFormat: "binary", isHtml: false, bytes };
+  return acceptFormat("binary");
 }
 
 /**
@@ -628,24 +698,52 @@ async function pathExistsNoFollow(filePath: string): Promise<boolean> {
 }
 
 /**
- * Resolve a collision-free final path inside outDir unless overwrite=true.
+ * Reserve one basename across processes before publishing its file and sidecar.
  */
-async function resolveFinalTargetPath(
+async function withReservedTarget<T>(
   outDir: string,
   filename: string,
   runId: string,
   overwrite: boolean,
-): Promise<string> {
-  const direct = path.join(outDir, filename);
-  if (overwrite || !(await pathExistsNoFollow(direct))) {
-    return direct;
-  }
+  publish: (finalPath: string) => Promise<T>,
+): Promise<T> {
   const parsed = path.posix.parse(filename);
-  const candidate = path.join(outDir, `${parsed.name}-${runId.slice(0, 8)}${parsed.ext}`);
-  if (!(await pathExistsNoFollow(candidate))) {
-    return candidate;
+  for (let collision = 0; ; collision++) {
+    const name =
+      collision === 0
+        ? filename
+        : `${parsed.name}-${runId}${collision > 1 ? `-${collision}` : ""}${parsed.ext}`;
+    const finalPath = path.join(outDir, name);
+    const lockKey = name.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
+    const lockPath = path.join(
+      outDir,
+      `.acquire-lock-${createHash("sha256").update(lockKey).digest("hex").slice(0, 24)}`,
+    );
+    try {
+      await mkdir(lockPath, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (overwrite)
+        throw new Error(
+          `Output is busy with another acquisition: ${finalPath}`,
+        );
+      continue;
+    }
+    try {
+      if (
+        !overwrite &&
+        ((await pathExistsNoFollow(finalPath)) ||
+          (await pathExistsNoFollow(`${finalPath}.acquire.json`)))
+      )
+        continue;
+      return await publish(finalPath);
+    } catch (error) {
+      if (overwrite || (error as NodeJS.ErrnoException).code !== "EEXIST")
+        throw error;
+    } finally {
+      await rm(lockPath, { recursive: true, force: true });
+    }
   }
-  return path.join(outDir, `${parsed.name}-${runId}${parsed.ext}`);
 }
 
 export async function sha256OfBuffer(buf: Uint8Array): Promise<string> {
@@ -680,80 +778,261 @@ export async function writeAtomicallyInDir(
 ): Promise<string> {
   const safeDir = await ensureSafeOutDir(outDir);
   const safeName = sanitizeFilename(filename);
-  const finalPath = await resolveFinalTargetPath(safeDir, safeName, runId, overwrite);
-  const tmpPath = path.join(safeDir, `.tmp-${runId}-${safeName}`);
+  const tmpPath = path.join(safeDir, `.tmp-${randomUUID()}-${safeName}`);
   try {
-    await writeFile(tmpPath, data);
-    await rename(tmpPath, finalPath);
-    return finalPath;
-  } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
-    throw err;
+    await writeFile(tmpPath, data, { flag: "wx" });
+    return await withReservedTarget(
+      safeDir,
+      safeName,
+      runId,
+      overwrite,
+      async (finalPath) => {
+        if (overwrite) await rename(tmpPath, finalPath);
+        else await link(tmpPath, finalPath);
+        return finalPath;
+      },
+    );
+  } finally {
+    await rm(tmpPath, { force: true });
   }
 }
 
-/**
- * Atomically commit a downloaded file (buffer or staging path) + provenance manifest.
- */
-export async function commitFileWithManifest(input: {
+interface FileCommitInput {
   outDir: string;
   targetFilename: string;
   runId: string;
   overwrite: boolean;
   bytesData?: Uint8Array;
   sourceFilePath?: string;
-  manifest: Omit<AcquireManifest, "schemaVersion" | "savedPath" | "sha256" | "bytes">;
-}): Promise<{ savedPath: string; manifestPath: string; sha256: string; bytes: number }> {
+  manifest: Omit<
+    AcquireManifest,
+    "schemaVersion" | "savedPath" | "sha256" | "bytes"
+  >;
+}
+
+interface FileCommitResult {
+  savedPath: string;
+  manifestPath: string;
+  sha256: string;
+  bytes: number;
+}
+
+interface PageCompanion {
+  suffix: string;
+  data: string | undefined;
+}
+
+/** Commit a downloaded file and its provenance through the same publication path as pages. */
+export async function commitFileWithManifest(
+  input: FileCommitInput,
+): Promise<FileCommitResult> {
+  const { companionPaths, ...result } = await commitResourceWithManifest(
+    input,
+    [],
+  );
+  return result;
+}
+
+/** Commit the fixed HTML page export group under one basename reservation. */
+export async function commitPageWithManifest(
+  input: Omit<FileCommitInput, "bytesData" | "sourceFilePath"> & {
+    bytesData: Uint8Array;
+    text: string;
+    markdown?: string | undefined;
+    links: ExtractedLink[];
+    networkResources?: NetworkResourceEntry[] | undefined;
+  },
+): Promise<
+  FileCommitResult & {
+    textPath: string;
+    markdownPath?: string;
+    linksPath: string;
+    networkLinksPath?: string;
+  }
+> {
+  const { companionPaths, ...result } = await commitResourceWithManifest(
+    input,
+    [
+      { suffix: ".txt", data: input.text + "\n" },
+      { suffix: ".md", data: input.markdown },
+      {
+        suffix: ".links.json",
+        data: JSON.stringify(input.links, null, 2) + "\n",
+      },
+      {
+        suffix: ".network-links.json",
+        data:
+          input.networkResources === undefined
+            ? undefined
+            : JSON.stringify(input.networkResources, null, 2) + "\n",
+      },
+    ],
+  );
+  return {
+    ...result,
+    textPath: companionPaths[".txt"]!,
+    linksPath: companionPaths[".links.json"]!,
+    ...(companionPaths[".md"] ? { markdownPath: companionPaths[".md"] } : {}),
+    ...(companionPaths[".network-links.json"]
+      ? { networkLinksPath: companionPaths[".network-links.json"] }
+      : {}),
+  };
+}
+
+async function commitResourceWithManifest(
+  input: FileCommitInput,
+  companions: PageCompanion[],
+): Promise<FileCommitResult & { companionPaths: Record<string, string> }> {
   const safeDir = await ensureSafeOutDir(input.outDir);
   const safeName = sanitizeFilename(input.targetFilename);
-  const finalPath = await resolveFinalTargetPath(safeDir, safeName, input.runId, input.overwrite);
-  const tmpFilePath = path.join(safeDir, `.tmp-${input.runId}-${safeName}`);
-
-  let sha256: string;
-  let bytes: number;
-
+  const tmpFilePath = path.join(safeDir, `.tmp-${randomUUID()}-${safeName}`);
+  const stagedCompanions: Array<{ suffix: string; temporary: string }> = [];
   try {
     if (input.bytesData) {
-      sha256 = await sha256OfBuffer(input.bytesData);
-      bytes = input.bytesData.byteLength;
-      await writeFile(tmpFilePath, input.bytesData);
+      await writeFile(tmpFilePath, input.bytesData, { flag: "wx" });
     } else if (input.sourceFilePath) {
       const st = await lstat(input.sourceFilePath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new Error(`Refusing non-regular or symlinked staging file: ${input.sourceFilePath}`);
-      }
-      bytes = st.size;
-      sha256 = await sha256OfFile(input.sourceFilePath);
+      if (st.isSymbolicLink() || !st.isFile())
+        throw new Error(
+          `Refusing non-regular or symlinked staging file: ${input.sourceFilePath}`,
+        );
       await copyFile(input.sourceFilePath, tmpFilePath);
     } else {
       throw new Error("Either bytesData or sourceFilePath must be provided.");
     }
-
-    await rename(tmpFilePath, finalPath);
-  } catch (err) {
-    await rm(tmpFilePath, { force: true }).catch(() => undefined);
-    throw err;
+    const bytes = (await lstat(tmpFilePath)).size;
+    const sha256 = await sha256OfFile(tmpFilePath);
+    for (const companion of companions) {
+      if (companion.data === undefined) continue;
+      const temporary = path.join(
+        safeDir,
+        `.tmp-${randomUUID()}${companion.suffix}`,
+      );
+      stagedCompanions.push({ suffix: companion.suffix, temporary });
+      await writeFile(temporary, companion.data, { flag: "wx" });
+    }
+    return await withReservedTarget(
+      safeDir,
+      safeName,
+      input.runId,
+      input.overwrite,
+      async (finalPath) => {
+        const manifestPath = `${finalPath}.acquire.json`;
+        const tmpManifestPath = path.join(
+          safeDir,
+          `.tmp-${randomUUID()}.acquire.json`,
+        );
+        const stem = path.parse(finalPath).name;
+        const members = [
+          { path: finalPath, temporary: tmpFilePath },
+          ...stagedCompanions.map((companion) => ({
+            path: path.join(safeDir, stem + companion.suffix),
+            temporary: companion.temporary,
+          })),
+          { path: manifestPath, temporary: tmpManifestPath },
+        ];
+        const backups = new Map<string, string>();
+        const changed = new Set<string>();
+        let recoveryNeeded = false;
+        const fullManifest: AcquireManifest = {
+          schemaVersion: "web-resource-acquire.manifest.v1",
+          ...input.manifest,
+          savedPath: finalPath,
+          sha256,
+          bytes,
+        };
+        try {
+          await writeFile(
+            tmpManifestPath,
+            JSON.stringify(fullManifest, null, 2) + "\n",
+            { encoding: "utf8", flag: "wx" },
+          );
+          for (const member of members) {
+            try {
+              const st = await lstat(member.path);
+              if (!input.overwrite)
+                throw Object.assign(
+                  new Error(`Output group already exists: ${member.path}`),
+                  { code: "EEXIST" },
+                );
+              if (!st.isFile())
+                throw new Error(
+                  `Output path is not a regular file: ${member.path}`,
+                );
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+                throw error;
+            }
+          }
+          if (input.overwrite) {
+            for (const member of members) {
+              if (await pathExistsNoFollow(member.path)) {
+                const backup = path.join(
+                  safeDir,
+                  `.tmp-${randomUUID()}-previous`,
+                );
+                await link(member.path, backup);
+                backups.set(member.path, backup);
+              }
+            }
+            // A previous manifest must not certify a partially replaced page group.
+            if (backups.has(manifestPath)) {
+              await rm(manifestPath);
+              changed.add(manifestPath);
+            }
+          }
+          for (const member of members) {
+            if (input.overwrite) await rename(member.temporary, member.path);
+            else await link(member.temporary, member.path);
+            changed.add(member.path);
+          }
+          const companionPaths: Record<string, string> = {};
+          for (const companion of stagedCompanions) {
+            companionPaths[companion.suffix] = path.join(
+              safeDir,
+              stem + companion.suffix,
+            );
+          }
+          return {
+            savedPath: finalPath,
+            manifestPath,
+            sha256,
+            bytes,
+            companionPaths,
+          };
+        } catch (error) {
+          const failures: unknown[] = [error];
+          for (const member of [...members].reverse()) {
+            if (!changed.has(member.path)) continue;
+            const backup = backups.get(member.path);
+            try {
+              if (backup) await rename(backup, member.path);
+              else await rm(member.path, { force: true });
+            } catch (rollbackError) {
+              recoveryNeeded = true;
+              failures.push(rollbackError);
+            }
+          }
+          if (recoveryNeeded)
+            throw new AggregateError(
+              failures,
+              "Output publication and rollback failed. Previous files remain in the acquisition's temporary backups.",
+            );
+          throw error;
+        } finally {
+          await rm(tmpManifestPath, { force: true });
+          if (!recoveryNeeded)
+            for (const backup of backups.values())
+              await rm(backup, { force: true });
+        }
+      },
+    );
+  } finally {
+    await rm(tmpFilePath, { force: true });
+    for (const companion of stagedCompanions) {
+      await rm(companion.temporary, { force: true });
+    }
   }
-
-  const fullManifest: AcquireManifest = {
-    schemaVersion: "web-resource-acquire.manifest.v1",
-    ...input.manifest,
-    savedPath: finalPath,
-    sha256,
-    bytes,
-  };
-
-  const manifestPath = `${finalPath}.acquire.json`;
-  const tmpManifestPath = path.join(safeDir, `.tmp-${input.runId}-${path.basename(manifestPath)}`);
-  try {
-    await writeFile(tmpManifestPath, JSON.stringify(fullManifest, null, 2) + "\n", "utf8");
-    await rename(tmpManifestPath, manifestPath);
-  } catch (err) {
-    await rm(tmpManifestPath, { force: true }).catch(() => undefined);
-    throw err;
-  }
-
-  return { savedPath: finalPath, manifestPath, sha256, bytes };
 }
 
 /**

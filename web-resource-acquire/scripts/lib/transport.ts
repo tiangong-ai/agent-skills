@@ -51,7 +51,7 @@ export async function requestPinned(
           resolveAllowedAddresses(raw, { allowPrivateIp }).then((records) => {
             if (opts.all) callback(null, records);
             else callback(null, records[0]!.address, records[0]!.family);
-          }, callback);
+          }, (error: NodeJS.ErrnoException) => callback(error, []));
         },
       },
       (incoming) => {
