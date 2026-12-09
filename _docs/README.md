@@ -13,7 +13,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - _docs/**
 lastReviewedAt: 2026-12-09
-lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
+lastReviewedCommit: da13c877154118ef995265f0dd4a853d7d6ddc30
 ---
 
 # Skills Documentation
@@ -29,6 +29,8 @@ This directory contains the repo-local source documents governed by docpact.
   documentation lint.
 - Layer 2: current contracts, architecture, standards, and runbooks under
   `_docs/**`.
+
+The web acquisition job runs the HTTP and Chromium fixture suites on Node 24. The development runbook gives the local command.
 
 ## Current Documents
 

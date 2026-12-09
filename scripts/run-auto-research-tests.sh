@@ -14,6 +14,7 @@ fi
 
 sh scripts/test-clean-container-entrypoint.sh
 node --test scripts/tests/*.test.mjs
+node --test web-resource-acquire/scripts/tests/*-policy.test.ts web-resource-acquire/scripts/tests/file-quality.test.ts
 node tiangong-auto-research/scripts/test-research-cli.mjs
 node tiangong-auto-research/scripts/test-routing-contract.mjs
 node tiangong-auto-research/scripts/test-research-policy-pack.mjs

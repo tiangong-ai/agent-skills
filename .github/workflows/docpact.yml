@@ -8,6 +8,19 @@ on:
   workflow_dispatch:
 
 jobs:
+  web-resource-acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.19.0
+      - name: Test HTTP, Chromium and file acquisition using local fixtures
+        run: |
+          google-chrome --version
+          node --test web-resource-acquire/scripts/tests/*.test.ts
+
   clean-container-tdd:
     runs-on: ubuntu-latest
     steps:

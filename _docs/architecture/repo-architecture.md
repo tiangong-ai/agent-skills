@@ -176,18 +176,14 @@ may fall through to another explicit or discovered `pdftoppm` candidate. Its
 clean-container suite uses a privacy-safe embedded CID Type 0C Adobe-GB1 PDF and
 a real fault-injected Poppler library; it does not mock renderer stderr.
 
-`web-resource-acquire` is a native-Node TypeScript (zero Python, zero external
-dependencies) progressive acquisition skill for general web pages, EPDs,
-reports, and supplementary attachments. It enforces a default SSRF private/loopback/metadata
-IP guardrail (`PRIVATE_IP_BLOCKED`, opt-out via `--allow-private-ip`), optional
-`--ai-targeted` prompt-injection stripping + clean `.md` conversion, `--capture-network`
-CDP XHR/attachment candidate sniffing, `--max-total-sec` hard download cap override
-for slow trickling mirrors, `--url` shorthand routing to `fetch`, and safe loopback
-`--cdp-url` attachment to a user-authorized browser (closing only its created tab). Each run isolates
-its CDP profile, download staging, and atomic `.acquire.json` provenance
-manifest under an explicit per-task `--out-dir` so concurrent multi-agent runs
-do not collide. It remains distinct from `academic-paper-download` (DOI-verified
-scholarly OA papers) and stateless CLI data connectors.
+`web-resource-acquire` uses the Node HTTP(S) client for checked connections.
+Each redirect receives a fresh address check and custom headers stay on their
+initial origin. Its Chromium path uses an isolated context, a network barrier
+and policy-checked GETs. Captured URL metadata omits credentials and queries.
+Authenticated downloads use a manual browser handoff. The content-type checks
+cover document containers and the file writer coordinates artifact names with
+their manifests. The `web-resource-acquire` CI job exercises public-format and
+browser behavior against local fixtures.
 
 ## Atomic Data Skills
 

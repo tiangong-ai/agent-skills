@@ -76,6 +76,12 @@ the resulting repository artifact is not installed with each Skill.
 
 ## Validation
 
+With Node 24 and Chrome or Chromium installed, run the Web Resource Acquire
+regressions using `node --test web-resource-acquire/scripts/tests/*.test.ts`.
+The hosted `web-resource-acquire` job runs these local fixtures, including
+the slow browser download and shared-context isolation checks.
+
+
 Run:
 
 ```bash

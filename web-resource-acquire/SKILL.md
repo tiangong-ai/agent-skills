@@ -12,24 +12,31 @@ Progressively acquire web pages or downloadable files (EPDs, industry reports, t
 - Use `web-resource-acquire` for general URLs, reports, EPDs, and non-DOI supplementary attachments.
 - Prefer `academic-paper-download` when retrieving peer-reviewed academic papers primarily by DOI/title with scholarly OA resolution.
 - Prefer `figshare-data-download` when retrieving files from Figshare anti-bot pages.
-- Do not bypass CAPTCHAs, Turnstile, paywalls, or login walls. When a challenge or authentication gate is detected, stop and hand off cleanly to headed native browser mode (or attach to an explicitly user-authorized dedicated research browser via loopback `--cdp-url`).
-- **SSRF guardrail (default on)**: private, loopback, link-local, metadata, and reserved IPs/hostnames (including DNS targets and redirect hops) are blocked by default (`PRIVATE_IP_BLOCKED`). Pass `--allow-private-ip` only when testing local fixtures intentionally.
+- Use a manual browser handoff for login, paywalls and human verification. The
+  operator can sign in and save a file in their own browser, then use
+  `headed-finalize` to validate and import the selected file.
+- HTTP follows redirects one hop at a time, connecting to validated addresses.
+  Custom headers stay on the initial origin. Public destinations are the default.
+  Reserve `--allow-private-ip` for an explicitly authorized local fixture.
 
-## Progressive Principles
+## Choosing a mode
 
-Use the lightest tier that succeeds for the target URL, or choose a specific `--mode` directly when already known:
+1. Use `auto` for ordinary downloads. HTTP accepts successful responses and
+   checks the content against the expected file type. For an extensionless
+   export, the server's filename and content type can identify the file.
+2. Use headless Chromium for rendered pages, selectors and `--capture-network`.
+   Each run uses an isolated browser context and a checked GET transport.
+   Unsupported network actions require a manual handoff. A caller-supplied
+   `--cdp-url` supports isolated loopback fixtures. For a signed-in site,
+   use the headed workflow in [the handoff guide](references/headed-handoff.md).
+3. Use `--ai-targeted` for extracted text and Markdown. Page content remains
+   untrusted input. Network evidence omits URL credentials, query values and
+   fragments. Use `--no-save-page` to return the page summary without saving
+   page files. An explicitly saved original HTML file contains the source content.
 
-1. **HTTP first (`http`)**: Direct native `fetch` with per-hop SSRF validation, byte-level format verification (PDF `%PDF-` + `%%EOF`, OOXML/ZIP, OLE2, images, text/HTML), and automatic rejection of HTML landing/login pages masquerading as documents.
-2. **Isolated headless Chromium or user-authorized CDP (`headless` / `--cdp-url`)**: Launches local Chrome/Chromium on `--remote-debugging-port=0` with a per-run temporary profile and download staging directory via native CDP — or attaches via loopback `--cdp-url` to a dedicated user-authorized Chrome session, creating and closing only its own tab. Supports `--wait-selector`, `--click-selector`, `--click-text`, `--ai-targeted` (prompt-injection & hidden-DOM stripping + clean `.md`), and `--capture-network` (XHR/API attachment candidate sniffing).
-3. **Headed native browser (`headed`)**: Opens the URL in the user's native browser (preserving institutional IP / logged-in sessions without reading cookies or passwords) or a dedicated profile (`--profile-dir`). Users sign in and manually click Download/Save into `~/Downloads`, then `headed-finalize` binds the exact file via snapshot diff or `--file` and writes a SHA-256 manifest.
-
-In `--mode auto` (default), `acquire.ts` checks SSRF policy, tries `http`, escalates to `headless` when JS rendering, interaction, or a 403/interstitial blocks HTTP (or attaches immediately when `--cdp-url` is provided), and returns structured `escalation_required` (exit code `3`) with `recommendedMode: "headed"` and `nextCommand` if login/CAPTCHA/manual verification is needed (or waits interactively when `--allow-headed` is passed).
-
-## Concurrency Safety
-
-- Always pass a task-unique `--out-dir <abs-dir>` (and optional `--log-file <abs-path>`).
-- Never rely on shared temp paths or scan `~/Downloads` blindly for newest files.
-- Every run creates an isolated `.acquire-tmp-<runId>` directory (cleaned up on exit) and writes collision-free files plus a `.acquire.json` provenance manifest.
+Give each task its own `--out-dir`. Use the paths in the result to find the
+actual artifacts, including files renamed to avoid collisions. Keep human
+downloads in a dedicated watch directory when several tasks run concurrently.
 
 ## CLI Usage
 
@@ -70,7 +77,7 @@ node "$SKILL_DIR/scripts/acquire.ts" fetch \
   --json
 ```
 
-For two-step non-blocking, batch institutional-IP downloads (`headed-prepare` / `headed-finalize`), or attaching to a dedicated user-authorized Chrome session (`--cdp-url`), read [references/headed-handoff.md](references/headed-handoff.md).
+For two-step manual downloads with an institutional session, read [references/headed-handoff.md](references/headed-handoff.md).
 
 ## Result Codes and Validation
 
