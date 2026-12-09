@@ -47,6 +47,7 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
       ["172.16.0.0", 12],
       ["192.0.0.0", 24],
       ["192.0.2.0", 24],
+      ["192.88.99.0", 24],
       ["192.168.0.0", 16],
       ["198.18.0.0", 15],
       ["198.51.100.0", 24],
@@ -77,15 +78,14 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
         }
       }
     }
-    // Unique local (fc00::/7 => fc.. / fd..), link-local (fe80::/10 => fe80..febf), multicast (ff00::/8)
-    const firstWordHex = ip.split(":")[0] || "0";
-    const firstWord = parseInt(firstWordHex, 16);
-    if (!Number.isNaN(firstWord)) {
-      if ((firstWord & 0xfe00) === 0xfc00) return true;
-      if ((firstWord & 0xffc0) === 0xfe80) return true;
-      if ((firstWord & 0xff00) === 0xff00) return true;
-    }
-    return false;
+    // Only ordinary global unicast addresses are eligible. Exclude transition,
+    // special-purpose and documentation prefixes inside that range.
+    const words = ip.split(":");
+    const first = Number.parseInt(words[0] || "0", 16);
+    const second = Number.parseInt(words[1] || "0", 16);
+    return !(first >= 0x2000 && first < 0x4000) ||
+      (first === 0x2001 && (second < 0x200 || second === 0xdb8)) ||
+      first === 0x2002 || (first === 0x3fff && second < 0x1000);
   }
 
   return false;
@@ -116,42 +116,39 @@ export function isPrivateHostname(rawHostname: string): boolean {
 /**
  * Enforce SSRF protections on external URLs unless allowPrivateIp is explicitly enabled.
  */
-export async function assertPublicUrl(
-  urlStr: string,
-  options: { allowPrivateIp: boolean; resolveDns?: boolean },
-): Promise<void> {
+export function checkedUrl(urlStr: string, allowPrivateIp: boolean): URL {
   const parsed = new URL(urlStr);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new SsrfBlockedError(`Refused non-HTTP(S) protocol: ${parsed.protocol}`);
+    throw new SsrfBlockedError("Only HTTP and HTTPS destinations are supported.");
   }
-  if (options.allowPrivateIp) {
-    return;
+  if (parsed.username || parsed.password) {
+    throw new SsrfBlockedError("Credentials embedded in URLs are not accepted.");
   }
+  if (!allowPrivateIp && isPrivateHostname(parsed.hostname)) {
+    throw new SsrfBlockedError("Blocked private/loopback/reserved destination.");
+  }
+  return parsed;
+}
 
-  const hostname = parsed.hostname;
-  if (isPrivateHostname(hostname)) {
-    throw new SsrfBlockedError(
-      `Blocked private/loopback/reserved host '${hostname}' (pass --allow-private-ip only for explicit local fixtures).`,
-    );
+export async function resolveAllowedAddresses(
+  urlStr: string, options: { allowPrivateIp: boolean },
+): Promise<Array<{ address: string; family: 4 | 6 }>> {
+  const target = checkedUrl(urlStr, options.allowPrivateIp);
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const family = net.isIP(host);
+  const records = family ? [{ address: host, family }] : await lookup(host, { all: true });
+  if (!records.length || records.some(r => !net.isIP(r.address) ||
+    (!options.allowPrivateIp && isPrivateOrReservedIp(r.address)))) {
+    throw new SsrfBlockedError("Destination did not resolve exclusively to permitted addresses.");
   }
+  return records.map(({ address, family }) => ({ address, family: family as 4 | 6 }));
+}
 
-  if (options.resolveDns !== false && net.isIP(hostname.replace(/^\[|\]$/g, "")) === 0) {
-    try {
-      const records = await lookup(hostname, { all: true });
-      for (const rec of records) {
-        if (isPrivateOrReservedIp(rec.address)) {
-          throw new SsrfBlockedError(
-            `Blocked host '${hostname}' resolving to private/reserved IP '${rec.address}'.`,
-          );
-        }
-      }
-    } catch (err) {
-      if (err instanceof SsrfBlockedError) {
-        throw err;
-      }
-      // Allow NXDOMAIN / offline DNS errors to proceed so normal transport handling reports HTTP_TRANSPORT_ERROR cleanly.
-    }
-  }
+export async function assertPublicUrl(
+  urlStr: string, options: { allowPrivateIp: boolean; resolveDns?: boolean },
+): Promise<void> {
+  if (options.resolveDns === false) checkedUrl(urlStr, options.allowPrivateIp);
+  else await resolveAllowedAddresses(urlStr, options);
 }
 
 /**

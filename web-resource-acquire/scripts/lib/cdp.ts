@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -12,9 +13,20 @@ import type {
   NetworkResourceEntry,
 } from "./types.ts";
 import { htmlToCleanMarkdown } from "./markdown.ts";
-import { assertPublicUrl, SsrfBlockedError } from "./ssrf.ts";
+import {
+  assertPublicUrl,
+  SsrfBlockedError,
+  validateLoopbackCdpUrl,
+} from "./ssrf.ts";
+import { evidenceUrl } from "./transport.ts";
+import {
+  createBrowserNetworkBarrier,
+  createBrowserRequestPolicy,
+  BrowserPolicyError,
+} from "./browser-network.ts";
 import {
   commitFileWithManifest,
+  commitPageWithManifest,
   deriveFilenameFromResponse,
   detectChallengeInHtml,
   detectSoftNotFoundInHtml,
@@ -32,7 +44,9 @@ export interface DiscoveredBrowser {
   isHeadlessShell: boolean;
 }
 
-function findPlaywrightChromium(preferHeadlessShell: boolean): DiscoveredBrowser | null {
+function findPlaywrightChromium(
+  preferHeadlessShell: boolean,
+): DiscoveredBrowser | null {
   const cacheDirs = [
     path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
     path.join(os.homedir(), ".cache", "ms-playwright"),
@@ -83,9 +97,24 @@ function findPlaywrightChromium(preferHeadlessShell: boolean): DiscoveredBrowser
       for (const entry of entries) {
         if (!entry.startsWith("chromium_headless_shell-")) continue;
         const candidates = [
-          path.join(cacheDir, entry, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
-          path.join(cacheDir, entry, "chrome-headless-shell-mac-x64", "chrome-headless-shell"),
-          path.join(cacheDir, entry, "chrome-headless-shell-linux", "chrome-headless-shell"),
+          path.join(
+            cacheDir,
+            entry,
+            "chrome-headless-shell-mac-arm64",
+            "chrome-headless-shell",
+          ),
+          path.join(
+            cacheDir,
+            entry,
+            "chrome-headless-shell-mac-x64",
+            "chrome-headless-shell",
+          ),
+          path.join(
+            cacheDir,
+            entry,
+            "chrome-headless-shell-linux",
+            "chrome-headless-shell",
+          ),
         ];
         for (const candidate of candidates) {
           if (existsSync(candidate)) {
@@ -101,14 +130,18 @@ function findPlaywrightChromium(preferHeadlessShell: boolean): DiscoveredBrowser
 /**
  * Discover local Chrome/Chromium binary without downloading anything at runtime.
  */
-export function discoverBrowserBinary(override?: string): DiscoveredBrowser | null {
+export function discoverBrowserBinary(
+  override?: string,
+): DiscoveredBrowser | null {
   const explicit = override ?? process.env.WEB_RESOURCE_ACQUIRE_BROWSER_BIN;
   if (explicit) {
     const resolved = path.resolve(explicit);
     if (existsSync(resolved) && statSync(resolved).isFile()) {
       return {
         executablePath: resolved,
-        isHeadlessShell: path.basename(resolved).includes("chrome-headless-shell"),
+        isHeadlessShell: path
+          .basename(resolved)
+          .includes("chrome-headless-shell"),
       };
     }
     return null;
@@ -142,11 +175,22 @@ export function discoverBrowserBinary(override?: string): DiscoveredBrowser | nu
     return null;
   }
 
-  const linuxNames = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
+  const linuxNames = [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+  ];
   for (const binName of linuxNames) {
-    const res = spawnSync("which", [binName], { encoding: "utf8", shell: false });
+    const res = spawnSync("which", [binName], {
+      encoding: "utf8",
+      shell: false,
+    });
     if (res.status === 0 && res.stdout.trim()) {
-      return { executablePath: res.stdout.trim().split("\n")[0]!, isHeadlessShell: false };
+      return {
+        executablePath: res.stdout.trim().split("\n")[0]!,
+        isHeadlessShell: false,
+      };
     }
   }
   return findPlaywrightChromium(false) ?? findPlaywrightChromium(true);
@@ -158,7 +202,10 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
-type CdpEventHandler = (params: Record<string, unknown>, sessionId?: string) => void;
+type CdpEventHandler = (
+  params: Record<string, unknown>,
+  sessionId?: string,
+) => void;
 
 class CdpClient {
   private ws: WebSocket;
@@ -166,11 +213,13 @@ class CdpClient {
   private pending = new Map<number, PendingRpc>();
   private listeners = new Map<string, Set<CdpEventHandler>>();
   private closed = false;
+  private deadlineAt = Number.POSITIVE_INFINITY;
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
     this.ws.addEventListener("message", (event) => {
-      const raw = typeof event.data === "string" ? event.data : String(event.data);
+      const raw =
+        typeof event.data === "string" ? event.data : String(event.data);
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(raw) as Record<string, unknown>;
@@ -233,9 +282,17 @@ class CdpClient {
       });
       ws.addEventListener("error", (ev) => {
         clearTimeout(timer);
-        reject(new Error(`CDP WebSocket connection error: ${String((ev as { message?: string }).message ?? "error")}`));
+        reject(
+          new Error(
+            `CDP WebSocket connection error: ${String((ev as { message?: string }).message ?? "error")}`,
+          ),
+        );
       });
     });
+  }
+
+  setDeadline(deadlineAt: number): void {
+    this.deadlineAt = deadlineAt;
   }
 
   on(method: string, handler: CdpEventHandler): () => void {
@@ -259,6 +316,11 @@ class CdpClient {
     if (this.closed) {
       return Promise.reject(new Error(`CDP closed before sending ${method}`));
     }
+    timeoutMs = Math.min(timeoutMs, this.deadlineAt - Date.now());
+    if (timeoutMs <= 0)
+      return Promise.reject(
+        new Error("Browser acquisition exceeded its hard cap."),
+      );
     const id = this.nextId++;
     const payload: Record<string, unknown> = { id, method };
     if (params) payload.params = params;
@@ -290,14 +352,21 @@ class CdpClient {
   }
 }
 
-async function launchHeadlessBrowser(
+export async function launchHeadlessBrowser(
   browser: DiscoveredBrowser,
   profileDir: string,
   timeoutMs: number,
+  proxyUrl: string,
+  spawnBrowser: typeof spawn = spawn,
 ): Promise<{ child: ChildProcess; wsUrl: string }> {
   const args = [
     ...(browser.isHeadlessShell ? [] : ["--headless=new"]),
     "--remote-debugging-port=0",
+    `--proxy-server=${proxyUrl}`,
+    "--proxy-bypass-list=<-loopback>",
+    "--host-resolver-rules=MAP * ~NOTFOUND",
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     `--user-data-dir=${profileDir}`,
     "--no-first-run",
     "--no-default-browser-check",
@@ -308,84 +377,117 @@ async function launchHeadlessBrowser(
     "--disable-extensions",
     "--window-size=1440,900",
   ];
-  if (process.platform === "linux" && typeof process.getuid === "function" && process.getuid() === 0) {
+  if (
+    process.platform === "linux" &&
+    typeof process.getuid === "function" &&
+    process.getuid() === 0
+  ) {
     args.push("--no-sandbox");
   }
   args.push("about:blank");
 
-  const child = spawn(browser.executablePath, args, {
+  const child = spawnBrowser(browser.executablePath, args, {
     stdio: ["ignore", "pipe", "pipe"],
     shell: false,
+    detached: process.platform !== "win32",
   });
+  child.stdout?.resume();
 
-  const wsUrl = await new Promise<string>((resolve, reject) => {
-    let stderrBuf = "";
-    const timer = setTimeout(() => {
-      reject(
-        new Error(
-          `Timed out waiting for Chromium DevTools endpoint. stderr: ${stderrBuf.slice(-800)}`,
-        ),
-      );
-    }, timeoutMs);
+  try {
+    const wsUrl = await new Promise<string>((resolve, reject) => {
+      let stderrBuf = "";
+      const timer = setTimeout(() => {
+        reject(new Error("Timed out waiting for Chromium DevTools endpoint."));
+        cleanup();
+      }, timeoutMs);
 
-    const onData = (chunk: Buffer | string) => {
-      stderrBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      const match = stderrBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (match?.[1]) {
+      const onData = (chunk: Buffer | string) => {
+        stderrBuf = (
+          stderrBuf +
+          (typeof chunk === "string" ? chunk : chunk.toString("utf8"))
+        ).slice(-8192);
+        const match = stderrBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (match?.[1]) {
+          clearTimeout(timer);
+          cleanup();
+          try {
+            const endpoint = validateLoopbackCdpUrl(match[1]);
+            if (new URL(endpoint).protocol !== "ws:")
+              throw new Error("Invalid browser debug endpoint.");
+            resolve(endpoint);
+          } catch (error) {
+            reject(error);
+          }
+        }
+      };
+
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
         clearTimeout(timer);
         cleanup();
-        resolve(match[1]);
-      }
-    };
+        reject(
+          new Error(
+            `Chromium exited before DevTools ready (code=${code}, signal=${signal}).`,
+          ),
+        );
+      };
 
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      clearTimeout(timer);
-      cleanup();
-      reject(
-        new Error(
-          `Chromium exited before DevTools ready (code=${code}, signal=${signal}): ${stderrBuf.slice(-800)}`,
-        ),
-      );
-    };
+      const onError = (err: Error) => {
+        clearTimeout(timer);
+        cleanup();
+        reject(err);
+      };
 
-    const onError = (err: Error) => {
-      clearTimeout(timer);
-      cleanup();
-      reject(err);
-    };
+      const cleanup = () => {
+        child.stderr?.off("data", onData);
+        child.off("exit", onExit);
+        child.off("error", onError);
+      };
 
-    const cleanup = () => {
-      child.stderr?.off("data", onData);
-      child.off("exit", onExit);
-      child.off("error", onError);
-    };
+      child.stderr?.on("data", onData);
+      child.once("exit", onExit);
+      child.once("error", onError);
+    });
 
-    child.stderr?.on("data", onData);
-    child.once("exit", onExit);
-    child.once("error", onError);
-  });
-
-  return { child, wsUrl };
+    return { child, wsUrl };
+  } catch (error) {
+    await terminateProcess(child);
+    throw error;
+  }
 }
 
 async function terminateProcess(child: ChildProcess | null): Promise<void> {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    child.kill("SIGTERM");
-  } catch {
+  if (!child) return;
+  const signal = (kind: NodeJS.Signals) => {
+    if (process.platform !== "win32" && child.pid) {
+      try {
+        process.kill(-child.pid, kind);
+      } catch {
+        /* The owned process group exited. */
+      }
+    }
+    try {
+      child.kill(kind);
+    } catch {
+      /* The owned child exited. */
+    }
+  };
+  if (child.exitCode !== null || child.signalCode !== null) {
+    signal("SIGKILL");
     return;
   }
-  const exited = await Promise.race([
-    new Promise<boolean>((resolve) => child.once("exit", () => resolve(true))),
-    delay(2500).then(() => false),
-  ]);
-  if (!exited && child.exitCode === null) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // ignore
-    }
-  }
+  const exited = new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, 2500);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+  signal("SIGTERM");
+  if (!(await exited)) signal("SIGKILL");
 }
 
 interface DownloadState {
@@ -407,24 +509,41 @@ interface DomSnapshot {
   links: Array<{ href: string; text: string; downloadAttr: string | null }>;
 }
 
-async function resolveCdpWsUrl(cdpUrl: string, timeoutMs: number): Promise<string> {
-  const parsed = new URL(cdpUrl);
+export async function resolveCdpWsUrl(
+  cdpUrl: string,
+  timeoutMs: number,
+): Promise<string> {
+  const parsed = new URL(validateLoopbackCdpUrl(cdpUrl));
   if (parsed.protocol === "ws:") {
     return parsed.toString();
   }
-  const versionUrl = new URL("/json/version", `${parsed.protocol}//${parsed.host}`).toString();
+  const versionUrl = new URL(
+    "/json/version",
+    `${parsed.protocol}//${parsed.host}`,
+  ).toString();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 10000));
+  const timer = setTimeout(
+    () => controller.abort(),
+    Math.min(timeoutMs, 10000),
+  );
   try {
-    const resp = await fetch(versionUrl, { signal: controller.signal });
+    const resp = await fetch(versionUrl, {
+      signal: controller.signal,
+      redirect: "manual",
+    });
     if (!resp.ok) {
       throw new Error(`CDP /json/version returned HTTP ${resp.status}`);
     }
     const payload = (await resp.json()) as { webSocketDebuggerUrl?: string };
     if (!payload.webSocketDebuggerUrl) {
-      throw new Error("CDP /json/version did not include webSocketDebuggerUrl.");
+      throw new Error(
+        "CDP /json/version did not include webSocketDebuggerUrl.",
+      );
     }
-    return payload.webSocketDebuggerUrl;
+    const endpoint = validateLoopbackCdpUrl(payload.webSocketDebuggerUrl);
+    if (new URL(endpoint).protocol !== "ws:")
+      throw new Error("CDP requires a loopback WebSocket endpoint.");
+    return endpoint;
   } finally {
     clearTimeout(timer);
   }
@@ -476,14 +595,19 @@ function classifyNetworkResource(
     (resourceType === "XHR" || resourceType === "Fetch") &&
     (Boolean(guessedExt && guessedExt !== ".json") ||
       hasDocMime ||
-      (ct.includes("json") && /(download|export|report|epd|document|attachment|file|supplement)/i.test(urlStr)));
+      (ct.includes("json") &&
+        /(download|export|report|epd|document|attachment|file|supplement)/i.test(
+          urlStr,
+        )));
 
   const isDocumentCandidate =
     (status === undefined || (status >= 200 && status < 400)) &&
-    (Boolean(guessedExt && NETWORK_DOCUMENT_EXTS.has(guessedExt)) || hasDocMime || hasApiDocHint);
+    (Boolean(guessedExt && NETWORK_DOCUMENT_EXTS.has(guessedExt)) ||
+      hasDocMime ||
+      hasApiDocHint);
 
   return {
-    url: urlStr,
+    url: evidenceUrl(urlStr),
     ...(status !== undefined ? { status } : {}),
     mimeType,
     resourceType,
@@ -584,7 +708,7 @@ function getDirTotalBytes(dirPath: string): number {
   return total;
 }
 
-async function waitForDownloadWithStallTimeout(input: {
+export async function waitForDownloadWithStallTimeout(input: {
   downloads: Map<string, DownloadState>;
   downloadDonePromise: Promise<DownloadState>;
   downloadPath: string;
@@ -592,7 +716,14 @@ async function waitForDownloadWithStallTimeout(input: {
   maxTotalMs?: number;
   maxBytes: number;
 }): Promise<DownloadState> {
-  const { downloads, downloadDonePromise, downloadPath, stallTimeoutMs, maxTotalMs, maxBytes } = input;
+  const {
+    downloads,
+    downloadDonePromise,
+    downloadPath,
+    stallTimeoutMs,
+    maxTotalMs,
+    maxBytes,
+  } = input;
   const waitStart = Date.now();
   const hardCapMs = maxTotalMs ?? Math.max(stallTimeoutMs * 10, 600_000);
   let lastDirBytes = getDirTotalBytes(downloadPath);
@@ -604,21 +735,29 @@ async function waitForDownloadWithStallTimeout(input: {
   });
 
   while (true) {
-    const completed = Array.from(downloads.values()).find((d) => d.state === "completed");
+    const completed = Array.from(downloads.values()).find(
+      (d) => d.state === "completed",
+    );
     if (completed) {
       return completed;
     }
 
-    const oversized = Array.from(downloads.values()).find((d) => d.receivedBytes > maxBytes);
+    const oversized = Array.from(downloads.values()).find(
+      (d) => d.receivedBytes > maxBytes,
+    );
     if (oversized) {
       throw new Error(
         `Browser download exceeded maxBytes (${oversized.receivedBytes} > ${maxBytes}).`,
       );
     }
 
-    const active = Array.from(downloads.values()).filter((d) => d.state === "inProgress");
+    const active = Array.from(downloads.values()).filter(
+      (d) => d.state === "inProgress",
+    );
     if (active.length === 0) {
-      const canceled = earlyTerminal ?? Array.from(downloads.values()).find((d) => d.state === "canceled");
+      const canceled =
+        earlyTerminal ??
+        Array.from(downloads.values()).find((d) => d.state === "canceled");
       if (canceled) {
         throw new Error(
           `Browser download was canceled (receivedBytes=${canceled.receivedBytes}, totalBytes=${canceled.totalBytes}).`,
@@ -652,7 +791,15 @@ async function waitForDownloadWithStallTimeout(input: {
       );
     }
 
-    await Promise.race([downloadDonePromise, delay(250)]);
+    const wakeMs = Math.max(
+      1,
+      Math.min(
+        250,
+        hardCapMs - (now - waitStart),
+        stallTimeoutMs - (now - lastActivity),
+      ),
+    );
+    await Promise.race([downloadDonePromise, delay(wakeMs)]);
   }
 }
 
@@ -666,14 +813,36 @@ export async function runHeadlessAcquire(
   priorAttempts: AcquireAttempt[] = [],
 ): Promise<AcquireResult> {
   const attemptStart = Date.now();
+  const fixtureHost = new URL(options.url).hostname
+    .replace(/^\[|\]$/g, "")
+    .toLowerCase();
+  const localFixture =
+    options.allowPrivateIp &&
+    ["127.0.0.1", "localhost", "::1"].includes(fixtureHost);
+  if (options.cdpUrl && !localFixture) {
+    return {
+      status: "escalation_required",
+      runId,
+      requestedUrl: evidenceUrl(options.url),
+      modeRequested: options.mode,
+      recommendedMode: "headed",
+      errorCode: "CDP_ISOLATION_REQUIRED",
+      reason:
+        "An existing browser's native network policy cannot be established. Use headed-prepare/headed-finalize for authenticated sessions, or the isolated local headless browser for public pages. CDP attachment is limited to explicitly authorized local fixtures in a fresh context.",
+      attempts: priorAttempts,
+      timingsMs: { total: Date.now() - startedAtMs },
+    };
+  }
   try {
-    await assertPublicUrl(options.url, { allowPrivateIp: options.allowPrivateIp });
+    await assertPublicUrl(options.url, {
+      allowPrivateIp: options.allowPrivateIp,
+    });
   } catch (err) {
     if (err instanceof SsrfBlockedError) {
       return {
         status: "error",
         runId,
-        requestedUrl: options.url,
+        requestedUrl: evidenceUrl(options.url),
         modeRequested: options.mode,
         modeUsed: "headless",
         errorCode: "PRIVATE_IP_BLOCKED",
@@ -695,7 +864,9 @@ export async function runHeadlessAcquire(
   }
 
   const isRemoteCdp = Boolean(options.cdpUrl);
-  const browser = isRemoteCdp ? null : discoverBrowserBinary(options.browserBin);
+  const browser = isRemoteCdp
+    ? null
+    : discoverBrowserBinary(options.browserBin);
   if (!isRemoteCdp && !browser) {
     const attempt: AcquireAttempt = {
       mode: "headless",
@@ -707,11 +878,12 @@ export async function runHeadlessAcquire(
     return {
       status: "escalation_required",
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       modeRequested: options.mode,
       recommendedMode: "headed",
       errorCode: "HEADLESS_BROWSER_NOT_FOUND",
-      reason: "No local Chrome or Chromium binary discovered; set --browser-bin or use headed mode.",
+      reason:
+        "No local Chrome or Chromium binary discovered; set --browser-bin or use headed mode.",
       attempts: [...priorAttempts, attempt],
       timingsMs: { total: Date.now() - startedAtMs },
     };
@@ -729,10 +901,53 @@ export async function runHeadlessAcquire(
 
   let child: ChildProcess | null = null;
   let client: CdpClient | null = null;
-  let createdTargetId: string | null = null;
+  let browserContextId: string | null = null;
+  let barrier: Awaited<ReturnType<typeof createBrowserNetworkBarrier>> | null =
+    null;
+  let requestPolicy: ReturnType<typeof createBrowserRequestPolicy> | null =
+    null;
+  const hardCapMs =
+    options.maxTotalSec !== undefined
+      ? options.maxTotalSec * 1000
+      : Math.max(options.timeoutSec * 10_000, 600_000);
+  const deadlineAt = attemptStart + hardCapMs;
+  const deadlineController = new AbortController();
+  const deadlineTimer = setTimeout(
+    () =>
+      deadlineController.abort(
+        new Error("Browser acquisition exceeded its hard cap."),
+      ),
+    hardCapMs,
+  );
+  const checkPolicy = () => {
+    deadlineController.signal.throwIfAborted();
+    requestPolicy?.throwIfFailed();
+  };
+
+  const httpFailure = (status: number): AcquireResult => ({
+    status: "error",
+    runId,
+    requestedUrl: evidenceUrl(options.url),
+    modeRequested: options.mode,
+    modeUsed: "headless",
+    errorCode: `HTTP_${status}`,
+    reason: `The final browser document returned HTTP ${status}.`,
+    attempts: [
+      ...priorAttempts,
+      {
+        mode: "headless",
+        outcome: "error",
+        durationMs: Date.now() - attemptStart,
+        httpStatus: status,
+        errorCode: `HTTP_${status}`,
+      },
+    ],
+    timingsMs: { total: Date.now() - startedAtMs },
+  });
 
   try {
     const timeoutMs = options.timeoutSec * 1000;
+    barrier = await createBrowserNetworkBarrier(() => {});
     const wsUrl = isRemoteCdp
       ? await resolveCdpWsUrl(options.cdpUrl!, timeoutMs)
       : await (async () => {
@@ -740,16 +955,33 @@ export async function runHeadlessAcquire(
             browser!,
             profileDir,
             Math.min(timeoutMs, 20000),
+            barrier!.proxyUrl,
           );
           child = launched.child;
           return launched.wsUrl;
         })();
-    client = await CdpClient.connect(wsUrl, 10000);
+    client = await CdpClient.connect(
+      wsUrl,
+      Math.min(10000, deadlineAt - Date.now()),
+    );
+    client.setDeadline(deadlineAt);
+    const context = await client.send<{ browserContextId: string }>(
+      "Target.createBrowserContext",
+      {
+        disposeOnDetach: true,
+        proxyServer: barrier.proxyUrl,
+        proxyBypassList: "<-loopback>",
+      },
+    );
+    browserContextId = context.browserContextId;
+    if (!browserContextId)
+      throw new Error("Browser did not create an isolated context.");
 
     await client.send("Browser.setDownloadBehavior", {
       behavior: "allowAndName",
       downloadPath,
       eventsEnabled: true,
+      browserContextId,
     });
 
     const downloads = new Map<string, DownloadState>();
@@ -758,7 +990,9 @@ export async function runHeadlessAcquire(
       downloadDoneResolve = resolve;
     });
 
+    const ownedFrames = new Set<string>();
     client.on("Browser.downloadWillBegin", (params) => {
+      if (!ownedFrames.has(String(params.frameId ?? ""))) return;
       const guid = String(params.guid ?? "");
       if (!guid) return;
       const now = Date.now();
@@ -779,10 +1013,16 @@ export async function runHeadlessAcquire(
       const state = String(params.state ?? "") as DownloadState["state"];
       const existing = downloads.get(guid);
       if (!existing) return;
-      if (typeof params.totalBytes === "number" && Number.isFinite(params.totalBytes)) {
+      if (
+        typeof params.totalBytes === "number" &&
+        Number.isFinite(params.totalBytes)
+      ) {
         existing.totalBytes = params.totalBytes;
       }
-      if (typeof params.receivedBytes === "number" && Number.isFinite(params.receivedBytes)) {
+      if (
+        typeof params.receivedBytes === "number" &&
+        Number.isFinite(params.receivedBytes)
+      ) {
         if (params.receivedBytes > existing.receivedBytes) {
           existing.receivedBytes = params.receivedBytes;
           existing.lastProgressAtMs = Date.now();
@@ -797,9 +1037,8 @@ export async function runHeadlessAcquire(
 
     const { targetId } = await client.send<{ targetId: string }>(
       "Target.createTarget",
-      { url: "about:blank" },
+      { url: "about:blank", browserContextId },
     );
-    createdTargetId = targetId;
     const { sessionId } = await client.send<{ sessionId: string }>(
       "Target.attachToTarget",
       { targetId, flatten: true },
@@ -809,13 +1048,84 @@ export async function runHeadlessAcquire(
     await client.send("Runtime.enable", {}, sessionId);
     await client.send("Network.enable", {}, sessionId);
 
-    if (Object.keys(options.headers).length > 0) {
-      await client.send(
-        "Network.setExtraHTTPHeaders",
-        { headers: options.headers },
-        sessionId,
-      );
-    }
+    await client.send(
+      "Network.setBypassServiceWorker",
+      { bypass: true },
+      sessionId,
+    );
+    const frameTree = await client.send<{
+      frameTree: { frame: { id: string } };
+    }>("Page.getFrameTree", {}, sessionId);
+    const mainFrameId = frameTree.frameTree.frame.id;
+    ownedFrames.add(mainFrameId);
+    client.on("Page.frameAttached", (params, sid) => {
+      if (
+        sid === sessionId &&
+        ownedFrames.has(String(params.parentFrameId ?? ""))
+      )
+        ownedFrames.add(String(params.frameId));
+    });
+    requestPolicy = createBrowserRequestPolicy({
+      initialUrl: options.url,
+      headers: options.headers,
+      allowPrivateIp: options.allowPrivateIp,
+      maxBytes: options.maxBytes,
+      timeoutMs,
+      signal: deadlineController.signal,
+      send: (method, params) => client!.send(method, params, sessionId),
+      onDocument: async (document) => {
+        if (document.frameId !== mainFrameId) return false;
+        mainStatus = document.status;
+        mainContentType = document.contentType;
+        if (document.status < 200 || document.status >= 300) return false;
+        const attachment = /\battachment\b/i.test(
+          document.contentDisposition ?? "",
+        );
+        const documentMime =
+          /^(?:application\/(?:pdf|octet-stream|zip|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(?:spreadsheetml|wordprocessingml|presentationml)))/i.test(
+            document.contentType ?? "",
+          );
+        if (!attachment && !documentMime) return false;
+        const guid = randomUUID();
+        await writeAtomicallyInDir(
+          downloadPath,
+          guid,
+          document.bytes,
+          runId,
+          false,
+        );
+        mainStatus = document.status;
+        mainContentType = document.contentType;
+        const now = Date.now();
+        const completed: DownloadState = {
+          guid,
+          url: document.url,
+          suggestedFilename: deriveFilenameFromResponse(
+            document.url,
+            document.contentDisposition,
+            document.contentType,
+            options.filename,
+            options.expectedExt,
+          ),
+          state: "completed",
+          totalBytes: document.bytes.length,
+          receivedBytes: document.bytes.length,
+          startedAtMs: now,
+          lastProgressAtMs: now,
+        };
+        downloads.set(guid, completed);
+        downloadDoneResolve?.(completed);
+        return true;
+      },
+    });
+    client.on("Fetch.requestPaused", (params, sid) => {
+      if (sid === sessionId) void requestPolicy!.handle(params);
+    });
+    await client.send(
+      "Fetch.enable",
+      { patterns: [{ urlPattern: "*", requestStage: "Request" }] },
+      sessionId,
+    );
 
     let loadFiredResolve: (() => void) | null = null;
     const loadFiredPromise = new Promise<void>((resolve) => {
@@ -833,16 +1143,36 @@ export async function runHeadlessAcquire(
       if (sid !== sessionId) return;
       if (params.response && typeof params.response === "object") {
         const resp = params.response as Record<string, unknown>;
-        if (params.type === "Document") {
+        if (params.type === "Document" && params.frameId === mainFrameId) {
           if (typeof resp.status === "number") mainStatus = resp.status;
-          if (typeof resp.mimeType === "string") mainContentType = resp.mimeType;
+          if (typeof resp.mimeType === "string")
+            mainContentType = resp.mimeType;
         }
-        if (options.captureNetwork && networkMap.size < 200 && typeof resp.url === "string") {
-          if (resp.url.startsWith("http://") || resp.url.startsWith("https://")) {
-            const status = typeof resp.status === "number" ? resp.status : undefined;
-            const mimeType = typeof resp.mimeType === "string" ? resp.mimeType : null;
-            const resourceType = typeof params.type === "string" ? params.type : "Other";
-            networkMap.set(resp.url, classifyNetworkResource(resp.url, status, mimeType, resourceType));
+        if (
+          options.captureNetwork &&
+          networkMap.size < 200 &&
+          typeof resp.url === "string"
+        ) {
+          if (
+            resp.url.startsWith("http://") ||
+            resp.url.startsWith("https://")
+          ) {
+            const status =
+              typeof resp.status === "number" ? resp.status : undefined;
+            const mimeType =
+              typeof resp.mimeType === "string" ? resp.mimeType : null;
+            const resourceType =
+              typeof params.type === "string" ? params.type : "Other";
+            const publicUrl = evidenceUrl(resp.url);
+            networkMap.set(
+              publicUrl,
+              classifyNetworkResource(
+                publicUrl,
+                status,
+                mimeType,
+                resourceType,
+              ),
+            );
           }
         }
       }
@@ -852,8 +1182,9 @@ export async function runHeadlessAcquire(
       "Page.navigate",
       { url: options.url },
       sessionId,
-      timeoutMs,
+      Math.max(1, deadlineAt - Date.now()),
     );
+    checkPolicy();
 
     if (navResult.errorText) {
       if (navResult.errorText === "net::ERR_ABORTED") {
@@ -874,17 +1205,20 @@ export async function runHeadlessAcquire(
       await delay(Math.min(options.waitMs, 5000));
     }
 
+    checkPolicy();
     if (options.waitSelector && downloads.size === 0) {
-      const deadline = Date.now() + Math.min(timeoutMs, 10000);
+      const deadline = Math.min(deadlineAt, Date.now() + timeoutMs);
+      let found = false;
       while (Date.now() < deadline) {
-        const found = await evaluateJson<boolean>(
+        found = await evaluateJson<boolean>(
           client,
           sessionId,
           `((sel) => Boolean(document.querySelector(sel)))(${JSON.stringify(options.waitSelector)})`,
         );
         if (found) break;
-        await delay(250);
+        await delay(Math.max(0, Math.min(250, deadline - Date.now())));
       }
+      if (!found) throw new BrowserPolicyError("WAIT_SELECTOR_TIMEOUT", "The requested element did not appear before the timeout.");
     }
 
     if ((options.clickSelector || options.clickText) && downloads.size === 0) {
@@ -907,17 +1241,12 @@ export async function runHeadlessAcquire(
           return { clicked: true };
         })(${JSON.stringify(options.clickSelector ?? null)}, ${JSON.stringify(options.clickText ?? null)})`,
       );
-      if (clicked.clicked) {
-        await Promise.race([
-          downloadDonePromise,
-          delay(Math.min(timeoutMs, 8000)),
-        ]);
-        if (downloads.size === 0) {
-          await delay(1200);
-        }
-      }
+      if (!clicked.clicked) throw new BrowserPolicyError("CLICK_TARGET_MISSING", "The requested click target was not found.");
+      await Promise.race([downloadDonePromise, delay(Math.min(timeoutMs, 8000))]);
+      if (downloads.size === 0) await delay(1200);
     }
 
+    checkPolicy();
     // If a download started, wait for it to finish with activity-based stall timeout
     if (downloads.size > 0) {
       const completedDownload = await waitForDownloadWithStallTimeout({
@@ -925,13 +1254,22 @@ export async function runHeadlessAcquire(
         downloadDonePromise,
         downloadPath,
         stallTimeoutMs: timeoutMs,
-        maxTotalMs: options.maxTotalSec !== undefined ? options.maxTotalSec * 1000 : undefined,
+        maxTotalMs: Math.max(1, deadlineAt - Date.now()),
         maxBytes: options.maxBytes,
       });
 
-      const guidPath = path.join(downloadPath, completedDownload.guid);
+      checkPolicy();
+      if (mainStatus !== undefined && (mainStatus < 200 || mainStatus >= 300))
+        return httpFailure(mainStatus);
+      const guidPath = path.join(
+        downloadPath,
+        sanitizeFilename(completedDownload.guid),
+      );
       const fallbackNamedPath = completedDownload.suggestedFilename
-        ? path.join(downloadPath, completedDownload.suggestedFilename)
+        ? path.join(
+            downloadPath,
+            sanitizeFilename(completedDownload.suggestedFilename),
+          )
         : "";
       const stagedPath = existsSync(guidPath)
         ? guidPath
@@ -940,21 +1278,36 @@ export async function runHeadlessAcquire(
           : null;
 
       if (!stagedPath) {
-        throw new Error(`Completed download file missing at staging path (${guidPath}).`);
+        throw new Error(
+          `Completed download file missing at staging path (${guidPath}).`,
+        );
       }
 
-      const fileBytes = await readFileBytesBounded(stagedPath, options.maxBytes);
+      const fileBytes = await readFileBytesBounded(
+        stagedPath,
+        options.maxBytes,
+      );
       const targetName = options.filename
         ? sanitizeFilename(options.filename, options.expectedExt)
         : sanitizeFilename(
             completedDownload.suggestedFilename ||
-              deriveFilenameFromResponse(completedDownload.url, null, null, undefined, options.expectedExt),
+              deriveFilenameFromResponse(
+                completedDownload.url,
+                null,
+                null,
+                undefined,
+                options.expectedExt,
+              ),
             options.expectedExt,
           );
       const inspectExt =
         normalizeExtension(options.expectedExt) ??
         normalizeExtension(path.extname(targetName));
-      const inspection = inspectFileBytes(fileBytes, inspectExt, mainContentType);
+      const inspection = inspectFileBytes(
+        fileBytes,
+        inspectExt,
+        mainContentType,
+      );
 
       if (!inspection.ok) {
         const attempt: AcquireAttempt = {
@@ -968,8 +1321,8 @@ export async function runHeadlessAcquire(
         return {
           status: "escalation_required",
           runId,
-          requestedUrl: options.url,
-          finalUrl: completedDownload.url,
+          requestedUrl: evidenceUrl(options.url),
+          finalUrl: evidenceUrl(completedDownload.url),
           modeRequested: options.mode,
           recommendedMode: "headed",
           errorCode: inspection.errorCode ?? "INVALID_DOWNLOAD",
@@ -987,13 +1340,15 @@ export async function runHeadlessAcquire(
         bytesData: fileBytes,
         manifest: {
           runId,
-          requestedUrl: options.url,
-          finalUrl: completedDownload.url || options.url,
+          requestedUrl: evidenceUrl(options.url),
+          finalUrl: evidenceUrl(completedDownload.url || options.url),
           modeUsed: "headless",
           kind: "file",
           contentType: mainContentType,
           detectedFormat: inspection.detectedFormat,
-          accessBasis: isRemoteCdp ? "user_authorized_browser" : "headless_browser",
+          accessBasis: isRemoteCdp
+            ? "user_authorized_browser"
+            : "headless_browser",
           ...(options.parentDoi ? { parentDoi: options.parentDoi } : {}),
           acquiredAt: new Date().toISOString(),
           ...(mainStatus ? { httpStatus: mainStatus } : {}),
@@ -1001,12 +1356,14 @@ export async function runHeadlessAcquire(
         },
       });
 
-      const networkResources = options.captureNetwork ? Array.from(networkMap.values()) : undefined;
+      const networkResources = options.captureNetwork
+        ? Array.from(networkMap.values())
+        : undefined;
       return {
         status: "ok",
         runId,
-        requestedUrl: options.url,
-        finalUrl: completedDownload.url || options.url,
+        requestedUrl: evidenceUrl(options.url),
+        finalUrl: evidenceUrl(completedDownload.url || options.url),
         modeRequested: options.mode,
         modeUsed: "headless",
         file: {
@@ -1021,24 +1378,39 @@ export async function runHeadlessAcquire(
         manifestPath: committed.manifestPath,
         attempts: [
           ...priorAttempts,
-          { mode: "headless", outcome: "ok", durationMs: Date.now() - attemptStart, httpStatus: mainStatus },
+          {
+            mode: "headless",
+            outcome: "ok",
+            durationMs: Date.now() - attemptStart,
+            httpStatus: mainStatus,
+          },
         ],
         timingsMs: { total: Date.now() - startedAtMs },
       };
     }
 
     // No download triggered; inspect rendered DOM (with hydration wait if blank)
-    let domSnapshot = await captureDomSnapshot(client, sessionId, options.aiTargeted);
-    if (domSnapshot.finalUrl.startsWith("http://") || domSnapshot.finalUrl.startsWith("https://")) {
+    let domSnapshot = await captureDomSnapshot(
+      client,
+      sessionId,
+      options.aiTargeted,
+    );
+    checkPolicy();
+    if (
+      domSnapshot.finalUrl.startsWith("http://") ||
+      domSnapshot.finalUrl.startsWith("https://")
+    ) {
       try {
-        await assertPublicUrl(domSnapshot.finalUrl, { allowPrivateIp: options.allowPrivateIp });
+        await assertPublicUrl(domSnapshot.finalUrl, {
+          allowPrivateIp: options.allowPrivateIp,
+        });
       } catch (err) {
         if (err instanceof SsrfBlockedError) {
           return {
             status: "error",
             runId,
-            requestedUrl: options.url,
-            finalUrl: domSnapshot.finalUrl,
+            requestedUrl: evidenceUrl(options.url),
+            finalUrl: evidenceUrl(domSnapshot.finalUrl),
             modeRequested: options.mode,
             modeUsed: "headless",
             errorCode: "PRIVATE_IP_BLOCKED",
@@ -1087,8 +1459,15 @@ export async function runHeadlessAcquire(
       const hydrationDeadline = Date.now() + Math.min(timeoutMs, 5000);
       while (Date.now() < hydrationDeadline) {
         await delay(500);
-        const retrySnap = await captureDomSnapshot(client, sessionId, options.aiTargeted);
-        const retryLinks = extractLinksFromHtml(retrySnap.html, retrySnap.finalUrl);
+        const retrySnap = await captureDomSnapshot(
+          client,
+          sessionId,
+          options.aiTargeted,
+        );
+        const retryLinks = extractLinksFromHtml(
+          retrySnap.html,
+          retrySnap.finalUrl,
+        );
         if (retrySnap.text.trim().length > 0 || retryLinks.length > 0) {
           domSnapshot = retrySnap;
           parsedLinks = retryLinks;
@@ -1109,9 +1488,19 @@ export async function runHeadlessAcquire(
       }
     }
 
-    const networkResources = options.captureNetwork ? Array.from(networkMap.values()) : undefined;
+    checkPolicy();
+    parsedLinks = parsedLinks.map((link) => ({
+      ...link,
+      href: evidenceUrl(link.href),
+    }));
+    const networkResources = options.captureNetwork
+      ? Array.from(networkMap.values())
+      : undefined;
     if (networkResources && networkResources.length > 0) {
-      parsedLinks = mergeNetworkCandidatesIntoLinks(parsedLinks, networkResources);
+      parsedLinks = mergeNetworkCandidatesIntoLinks(
+        parsedLinks,
+        networkResources,
+      );
     }
 
     if (challenge.detected) {
@@ -1126,8 +1515,8 @@ export async function runHeadlessAcquire(
       return {
         status: "escalation_required",
         runId,
-        requestedUrl: options.url,
-        finalUrl: domSnapshot.finalUrl,
+        requestedUrl: evidenceUrl(options.url),
+        finalUrl: evidenceUrl(domSnapshot.finalUrl),
         modeRequested: options.mode,
         recommendedMode: "headed",
         errorCode: "CHALLENGE_OR_LOGIN_REQUIRED",
@@ -1135,7 +1524,6 @@ export async function runHeadlessAcquire(
         challenge,
         discoveredLinks: parsedLinks.slice(0, 25),
         ...(networkResources ? { networkResources } : {}),
-        nextCommand: `node web-resource-acquire/scripts/acquire.ts headed-prepare --url ${JSON.stringify(domSnapshot.finalUrl)} --out-dir ${JSON.stringify(safeOutDir)} --open --notify --json`,
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
       };
@@ -1155,8 +1543,8 @@ export async function runHeadlessAcquire(
       return {
         status: "error",
         runId,
-        requestedUrl: options.url,
-        finalUrl: domSnapshot.finalUrl,
+        requestedUrl: evidenceUrl(options.url),
+        finalUrl: evidenceUrl(domSnapshot.finalUrl),
         modeRequested: options.mode,
         modeUsed: "headless",
         errorCode,
@@ -1167,7 +1555,14 @@ export async function runHeadlessAcquire(
       };
     }
 
-    if (options.kind !== "file" && domSnapshot.text.trim().length === 0 && parsedLinks.length === 0) {
+    if (mainStatus !== undefined && (mainStatus < 200 || mainStatus >= 300))
+      return httpFailure(mainStatus);
+
+    if (
+      options.kind !== "file" &&
+      domSnapshot.text.trim().length === 0 &&
+      parsedLinks.length === 0
+    ) {
       const reason =
         "Headless browser rendered an empty page (0 visible text and 0 links after hydration wait); site may require interactive consent or headed browser.";
       const attempt: AcquireAttempt = {
@@ -1181,13 +1576,12 @@ export async function runHeadlessAcquire(
       return {
         status: "escalation_required",
         runId,
-        requestedUrl: options.url,
-        finalUrl: domSnapshot.finalUrl,
+        requestedUrl: evidenceUrl(options.url),
+        finalUrl: evidenceUrl(domSnapshot.finalUrl),
         modeRequested: options.mode,
         recommendedMode: "headed",
         errorCode: "EMPTY_RENDERED_PAGE",
         reason,
-        nextCommand: `node web-resource-acquire/scripts/acquire.ts headed-prepare --url ${JSON.stringify(domSnapshot.finalUrl)} --out-dir ${JSON.stringify(safeOutDir)} --open --notify --json`,
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
       };
@@ -1205,12 +1599,13 @@ export async function runHeadlessAcquire(
       return {
         status: "escalation_required",
         runId,
-        requestedUrl: options.url,
-        finalUrl: domSnapshot.finalUrl,
+        requestedUrl: evidenceUrl(options.url),
+        finalUrl: evidenceUrl(domSnapshot.finalUrl),
         modeRequested: options.mode,
         recommendedMode: "headed",
         errorCode: "NO_FILE_DOWNLOAD_TRIGGERED",
-        reason: "Rendered page did not trigger a file download; inspect discoveredLinks or use --click-selector / headed mode.",
+        reason:
+          "Rendered page did not trigger a file download; inspect discoveredLinks or use --click-selector / headed mode.",
         discoveredLinks: parsedLinks.slice(0, 30),
         ...(networkResources ? { networkResources } : {}),
         attempts: [...priorAttempts, attempt],
@@ -1235,123 +1630,137 @@ export async function runHeadlessAcquire(
       : null;
     const outputText = aiClean ? aiClean.text : domSnapshot.text;
 
-    const committed = await commitFileWithManifest({
-      outDir: safeOutDir,
-      targetFilename: `${stem}.html`,
-      runId,
-      overwrite: options.overwrite,
-      bytesData: htmlBytes,
-      manifest: {
-        runId,
-        requestedUrl: options.url,
-        finalUrl: domSnapshot.finalUrl,
-        modeUsed: "headless",
-        kind: "page",
-        contentType: "text/html",
-        detectedFormat: "html",
-        accessBasis: isRemoteCdp ? "user_authorized_browser" : "headless_browser",
-        ...(options.parentDoi ? { parentDoi: options.parentDoi } : {}),
-        acquiredAt: new Date().toISOString(),
-        ...(mainStatus ? { httpStatus: mainStatus } : {}),
-        timingsMs: { total: Date.now() - startedAtMs },
-      },
-    });
-
-    const textPath = await writeAtomicallyInDir(
-      safeOutDir,
-      `${stem}.txt`,
-      outputText + "\n",
-      runId,
-      options.overwrite,
-    );
+    let committed:
+      | Awaited<ReturnType<typeof commitPageWithManifest>>
+      | undefined;
+    let textPath: string | undefined;
     let markdownPath: string | undefined;
-    if (aiClean) {
-      markdownPath = await writeAtomicallyInDir(
-        safeOutDir,
-        `${stem}.md`,
-        aiClean.markdown,
-        runId,
-        options.overwrite,
-      );
-    }
-    const linksPath = await writeAtomicallyInDir(
-      safeOutDir,
-      `${stem}.links.json`,
-      JSON.stringify(parsedLinks, null, 2) + "\n",
-      runId,
-      options.overwrite,
-    );
+    let linksPath: string | undefined;
     let networkLinksPath: string | undefined;
-    if (networkResources) {
-      networkLinksPath = await writeAtomicallyInDir(
-        safeOutDir,
-        `${stem}.network-links.json`,
-        JSON.stringify(networkResources, null, 2) + "\n",
+    if (options.savePage) {
+      committed = await commitPageWithManifest({
+        outDir: safeOutDir,
+        targetFilename: `${stem}.html`,
         runId,
-        options.overwrite,
-      );
+        overwrite: options.overwrite,
+        bytesData: htmlBytes,
+        text: outputText,
+        markdown: aiClean?.markdown,
+        links: parsedLinks,
+        networkResources,
+        manifest: {
+          runId,
+          requestedUrl: evidenceUrl(options.url),
+          finalUrl: evidenceUrl(domSnapshot.finalUrl),
+          modeUsed: "headless",
+          kind: "page",
+          contentType: "text/html",
+          detectedFormat: "html",
+          accessBasis: isRemoteCdp
+            ? "user_authorized_browser"
+            : "headless_browser",
+          ...(options.parentDoi ? { parentDoi: options.parentDoi } : {}),
+          acquiredAt: new Date().toISOString(),
+          ...(mainStatus ? { httpStatus: mainStatus } : {}),
+          timingsMs: { total: Date.now() - startedAtMs },
+        },
+      });
+
+      textPath = committed.textPath;
+      markdownPath = committed.markdownPath;
+      linksPath = committed.linksPath;
+      networkLinksPath = committed.networkLinksPath;
     }
 
     return {
       status: "ok",
       runId,
-      requestedUrl: options.url,
-      finalUrl: domSnapshot.finalUrl,
+      requestedUrl: evidenceUrl(options.url),
+      finalUrl: evidenceUrl(domSnapshot.finalUrl),
       modeRequested: options.mode,
       modeUsed: "headless",
       page: {
         title: domSnapshot.title,
-        htmlPath: committed.savedPath,
-        textPath,
+        ...(committed ? { htmlPath: committed.savedPath } : {}),
+        ...(textPath ? { textPath } : {}),
         ...(markdownPath ? { markdownPath } : {}),
-        linksPath,
+        ...(linksPath ? { linksPath } : {}),
         ...(networkLinksPath ? { networkLinksPath } : {}),
-        ...(aiClean ? { aiTargeted: true, strippedBlocks: aiClean.strippedBlocks } : {}),
+        ...(aiClean
+          ? { aiTargeted: true, strippedBlocks: aiClean.strippedBlocks }
+          : {}),
         textPreview: outputText.slice(0, 1200),
         textLength: outputText.length,
         links: parsedLinks,
       },
       ...(networkResources ? { networkResources } : {}),
-      manifestPath: committed.manifestPath,
+      ...(committed ? { manifestPath: committed.manifestPath } : {}),
       attempts: [
         ...priorAttempts,
-        { mode: "headless", outcome: "ok", durationMs: Date.now() - attemptStart, httpStatus: mainStatus },
+        {
+          mode: "headless",
+          outcome: "ok",
+          durationMs: Date.now() - attemptStart,
+          httpStatus: mainStatus,
+        },
       ],
       timingsMs: { total: Date.now() - startedAtMs },
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const blocked = err instanceof SsrfBlockedError;
+    const errorCode = blocked
+      ? "PRIVATE_IP_BLOCKED"
+      : err instanceof BrowserPolicyError
+        ? err.code
+        : "HEADLESS_EXECUTION_FAILED";
+    const outcome = blocked ? "error" : "escalation_required";
+    const message = blocked
+      ? "A browser request was refused by the network address policy."
+      : err instanceof BrowserPolicyError
+        ? err.message
+        : "Browser acquisition could not complete under its network, response, or time limits. Use manual headed handoff.";
     const attempt: AcquireAttempt = {
       mode: "headless",
-      outcome: "escalation_required",
+      outcome,
       durationMs: Date.now() - attemptStart,
-      errorCode: "HEADLESS_EXECUTION_FAILED",
+      errorCode,
       reason: message,
     };
     return {
-      status: "escalation_required",
+      status: outcome,
       runId,
-      requestedUrl: options.url,
+      requestedUrl: evidenceUrl(options.url),
       modeRequested: options.mode,
-      recommendedMode: "headed",
-      errorCode: "HEADLESS_EXECUTION_FAILED",
+      ...(blocked ? {} : { recommendedMode: "headed" as const }),
+      errorCode,
       reason: `Headless Chromium acquisition failed (${message}).`,
       attempts: [...priorAttempts, attempt],
       timingsMs: { total: Date.now() - startedAtMs },
     };
   } finally {
-    if (isRemoteCdp && client) {
-      await client.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => undefined);
-      if (createdTargetId) {
-        await client.send("Target.closeTarget", { targetId: createdTargetId }).catch(() => undefined);
-      }
+    clearTimeout(deadlineTimer);
+    deadlineController.abort();
+    requestPolicy?.abort();
+    if (client && browserContextId) {
+      client.setDeadline(Date.now() + 3000);
+      await client
+        .send(
+          "Target.disposeBrowserContext",
+          { browserContextId },
+          undefined,
+          3000,
+        )
+        .catch(() => undefined);
     }
     await client?.close().catch(() => undefined);
     if (!isRemoteCdp) {
       await terminateProcess(child);
     }
+    await barrier?.close().catch(() => undefined);
     if (!options.keepTmp) {
-      await rm(tmpRunDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(tmpRunDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
     }
   }
 }
@@ -1374,7 +1783,9 @@ async function evaluateJson<T>(
     sessionId,
   );
   if (res.exceptionDetails) {
-    throw new Error(`Runtime.evaluate exception: ${res.exceptionDetails.text ?? "unknown"}`);
+    throw new Error(
+      `Runtime.evaluate exception: ${res.exceptionDetails.text ?? "unknown"}`,
+    );
   }
   return res.result?.value as T;
 }

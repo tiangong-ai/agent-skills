@@ -118,6 +118,7 @@ export interface AcquireResult {
   snapshotPath?: string;
   watchDir?: string;
   nextCommand?: string;
+  nextArgv?: string[];
   attempts: AcquireAttempt[];
   timingsMs: {
     total: number;

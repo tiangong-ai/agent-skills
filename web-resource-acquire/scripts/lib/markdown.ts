@@ -1,3 +1,5 @@
+import { evidenceUrl } from "./transport.ts";
+
 function decodeEntities(input: string): string {
   return input
     .replace(/&amp;/gi, "&")
@@ -144,8 +146,8 @@ export function sanitizeHtmlForAi(html: string): {
     cleaned,
     ["div", "span", "p", "section", "aside", "nav", "ul", "ol", "li", "table", "header", "footer", "article"],
     (attrs) =>
-      /\bhidden(?:\s*=|\s|$)/i.test(attrs) ||
-      /\baria-hidden\s*=\s*(?:"true"|'true'|true)\b/i.test(attrs) ||
+      /(?:^|\s)hidden(?:\s*=|\s|\/|$)/i.test(attrs) ||
+      /(?:^|\s)aria-hidden\s*=\s*(?:"true"|'true'|true)(?=\s|\/|$)/i.test(attrs) ||
       hasHiddenStyle(attrs),
   );
   cleaned = hiddenRemoval.html;
@@ -186,12 +188,13 @@ function inlineHtmlToMarkdown(fragment: string, baseUrl: string): string {
     if (!rawHref || rawHref.startsWith("javascript:") || rawHref.startsWith("#")) {
       return label;
     }
-    let abs = rawHref;
+    let abs: string;
     try {
-      abs = new URL(decodeEntities(rawHref), baseUrl).toString();
+      abs = evidenceUrl(new URL(decodeEntities(rawHref), baseUrl).toString());
     } catch {
-      abs = rawHref;
+      return label;
     }
+    if (!abs) return label;
     return label ? `[${label}](${abs})` : abs;
   });
   s = s.replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_m, inner) => {

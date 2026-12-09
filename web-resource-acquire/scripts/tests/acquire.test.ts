@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createXlsxFixture } from "./support/file-fixtures.ts";
 import { discoverBrowserBinary } from "../lib/cdp.ts";
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -17,13 +18,7 @@ const SAMPLE_PDF = Buffer.from(
   "latin1",
 );
 
-// Minimal valid ZIP local file header + central directory end signature (used for .xlsx/.zip tests)
-const SAMPLE_XLSX = Buffer.from([
-  0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-]);
+const SAMPLE_XLSX = createXlsxFixture();
 
 function runAcquire(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -1039,5 +1034,22 @@ test("--max-total-sec aborts continuously trickling slow downloads within the ha
     if (timer) clearInterval(timer);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("auto mode reports an unmet selector instead of accepting the HTTP page", async () => {
+  const fixture = await startFixtureServer();
+  const outDir = await mkdtemp(path.join(os.tmpdir(), "wra-selector-"));
+  try {
+    const result = await runAcquire(["fetch", "--url", fixture.baseUrl + "/js-page",
+      "--kind", "page", "--wait-selector", "#missing-fixture-element", "--timeout-sec", "2",
+      "--allow-private-ip", "--out-dir", outDir, "--json"]);
+    const body = JSON.parse(result.stdout);
+    assert.equal(result.code, 3, result.stderr + result.stdout);
+    assert.equal(body.errorCode, "WAIT_SELECTOR_TIMEOUT", result.stdout);
+    assert.equal(body.page, undefined);
+  } finally {
+    await fixture.close();
+    await rm(outDir, { recursive: true, force: true });
   }
 });
