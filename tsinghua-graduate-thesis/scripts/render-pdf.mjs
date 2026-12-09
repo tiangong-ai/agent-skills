@@ -30,6 +30,7 @@ function usage() {
 Options:
   --first-page <n>   First page to render (default: 1)
   --last-page <n>    Last page to render (default: first page)
+  --pages <n1,n2,...> Explicit comma-separated pages to render (max 1000)
   --probe-page <n>   Known nonblank page used to validate the renderer
   --dpi <n>          PNG resolution from 36 to 600 (default: 150)
   --candidate <path> Try an exact pdftoppm executable; may be repeated
@@ -56,15 +57,35 @@ function parsePositiveInteger(raw, option, minimum = 1, maximum = 100000) {
   return value;
 }
 
+function parsePagesList(raw) {
+  const parts = String(raw ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (parts.length === 0) fail("--pages requires at least one page number");
+  const unique = new Set();
+  for (const part of parts) {
+    unique.add(parsePositiveInteger(part, "--pages"));
+  }
+  const sorted = Array.from(unique).sort((a, b) => a - b);
+  if (sorted.length > 1000) {
+    fail("a single render may contain at most 1000 pages");
+  }
+  return sorted;
+}
+
 function parseArgs(argv) {
   const options = {
     candidates: [],
     dpi: 150,
     firstPage: 1,
+    hasFirstPage: false,
+    hasLastPage: false,
     input: null,
     json: false,
     lastPage: null,
     outputDir: null,
+    pages: null,
     probePage: null,
   };
 
@@ -82,6 +103,7 @@ function parseArgs(argv) {
       "--input",
       "--last-page",
       "--output-dir",
+      "--pages",
       "--probe-page",
     ]);
     if (!valueOptions.has(arg)) fail(`unknown option: ${arg}`);
@@ -92,12 +114,15 @@ function parseArgs(argv) {
     if (arg === "--dpi") options.dpi = parsePositiveInteger(value, arg, 36, 600);
     if (arg === "--first-page") {
       options.firstPage = parsePositiveInteger(value, arg);
+      options.hasFirstPage = true;
     }
     if (arg === "--input") options.input = value;
     if (arg === "--last-page") {
       options.lastPage = parsePositiveInteger(value, arg);
+      options.hasLastPage = true;
     }
     if (arg === "--output-dir") options.outputDir = value;
+    if (arg === "--pages") options.pages = parsePagesList(value);
     if (arg === "--probe-page") {
       options.probePage = parsePositiveInteger(value, arg);
     }
@@ -105,14 +130,24 @@ function parseArgs(argv) {
 
   if (!options.input) fail("--input is required");
   if (!options.outputDir) fail("--output-dir is required");
-  options.lastPage ??= options.firstPage;
-  options.probePage ??= options.firstPage;
-  if (options.lastPage < options.firstPage) {
-    fail("--last-page must be greater than or equal to --first-page");
+  if (options.pages) {
+    if (options.hasFirstPage || options.hasLastPage) {
+      fail("--pages cannot be combined with --first-page or --last-page");
+    }
+  } else {
+    options.lastPage ??= options.firstPage;
+    if (options.lastPage < options.firstPage) {
+      fail("--last-page must be greater than or equal to --first-page");
+    }
+    if (options.lastPage - options.firstPage > 999) {
+      fail("a single render may contain at most 1000 pages");
+    }
+    options.pages = [];
+    for (let page = options.firstPage; page <= options.lastPage; page += 1) {
+      options.pages.push(page);
+    }
   }
-  if (options.lastPage - options.firstPage > 999) {
-    fail("a single render may contain at most 1000 pages");
-  }
+  options.probePage ??= options.pages[0];
   return options;
 }
 
@@ -297,9 +332,9 @@ function probeRenderer(candidate, input, page) {
   }
 }
 
-function renderPages(candidate, input, outputDir, firstPage, lastPage, dpi) {
+function renderPages(candidate, input, outputDir, pages, dpi) {
   const outputs = [];
-  for (let page = firstPage; page <= lastPage; page += 1) {
+  for (const page of pages) {
     const prefix = join(outputDir, `page-${page}`);
     const expected = `${prefix}.png`;
     if (existsSync(expected)) {
@@ -406,8 +441,7 @@ function main() {
       candidate,
       input,
       outputDir,
-      options.firstPage,
-      options.lastPage,
+      options.pages,
       options.dpi,
     );
     if (rendered.status !== "ok") {
@@ -421,10 +455,11 @@ function main() {
     const payload = {
       attempts,
       dpi: options.dpi,
-      firstPage: options.firstPage,
+      firstPage: options.pages[0],
       input,
-      lastPage: options.lastPage,
+      lastPage: options.pages[options.pages.length - 1],
       outputs: rendered.outputs,
+      pages: options.pages,
       probe: { page: options.probePage, ...probe.probe },
       renderer: candidate,
       rendererVersion: version,

@@ -103,7 +103,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-auto-research --skill tiangong-kb-sci-search
   ```
-- 安装清华研究生学位论文 LaTeX 工作流:
+- 安装清华研究生学位论文工作流（支持 LaTeX、Word `.docx` 与 PDF 只读审计）:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```

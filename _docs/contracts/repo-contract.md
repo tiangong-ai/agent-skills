@@ -18,7 +18,7 @@ checkPaths:
   - scripts/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-09
-lastReviewedCommit: da13c877154118ef995265f0dd4a853d7d6ddc30
+lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
 ---
 
 # Skills Repository Contract
@@ -110,7 +110,10 @@ assets, generated `agents/**` files, or marketplace metadata require review of:
 - For `tsinghua-graduate-thesis` PDF renderer changes, preserve the privacy-safe
   embedded Adobe-GB1 binary fixture, observe the behavior regression in its
   targeted clean container, and turn it green in a separate container. The
-  fixture must contain no user thesis data or restricted font binary.
+  fixture must contain no user thesis data or restricted font binary. For Word
+  (`.docx`) and PDF audit tooling (`docx-tool.py`, `docx-to-pdf.mjs`,
+  `audit-pdf.mjs`), keep standard-library-only implementations, reject `.docm`/VBA
+  macros and unsafe ZIP paths, and preserve input files read-only.
 - Regenerate or update agent config files when the skill workflow requires it.
 - Run Auto Research red/green cycles in separate clean runtime containers;
   valid Docker build layers may be reused iteratively, while PR and release

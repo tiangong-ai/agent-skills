@@ -45,6 +45,8 @@ const requiredCategories = [
   "headers-pagination",
   "language-and-content",
   "thuthesis-build",
+  "docx-authoring",
+  "pdf-audit",
   "pdf-submission",
   "visual-qa",
 ];
@@ -90,29 +92,44 @@ function applies(rule, profile) {
   return true;
 }
 
-test("the public skill surface is LaTeX-only", () => {
-  const publicFiles = walkFiles(skillRoot).filter((path) =>
-    [".md", ".yaml", ".json"].includes(extname(path)),
-  );
-  const forbidden = [
-    /\bWord\b/i,
-    /\.docx?\b/i,
-    /word\.md/i,
-    /LaTeX\s*(?:与|和|or|\/|、)\s*Word/i,
-    /Word\s*(?:到|to)\s*LaTeX/i,
-  ];
-
-  assert.ok(!existsSync(join(skillRoot, "references", "word.md")));
-  for (const path of publicFiles) {
-    const content = readFileSync(path, "utf8");
-    for (const pattern of forbidden) {
-      assert.doesNotMatch(content, pattern, `${path} contains ${pattern}`);
-    }
-  }
-
+test("the public skill surface routes cleanly across LaTeX, DOCX, and PDF audit", () => {
   const skill = readFileSync(join(skillRoot, "SKILL.md"), "utf8");
   assert.match(skill, /ThuThesis/);
   assert.match(skill, /LaTeX/);
+  assert.match(skill, /\.docx/);
+  assert.match(skill, /PDF/);
+  assert.match(skill, /references\/latex\.md/);
+  assert.match(skill, /references\/docx\.md/);
+  assert.match(skill, /references\/pdf-audit\.md/);
+  assert.match(skill, /references\/response-template\.md/);
+  assert.match(skill, /do not use for undergraduate theses/i);
+  assert.match(skill, /技术溯源/);
+  assert.match(skill, /转译/);
+  assert.match(skill, /vbaProject\.bin/);
+  assert.match(skill, /严禁[\s\S]*剥离宏/);
+
+  const docxDoc = readFileSync(join(skillRoot, "references", "docx.md"), "utf8");
+  assert.match(docxDoc, /严禁[\s\S]*去宏副本|严禁[\s\S]*vbaProject\.bin/);
+  assert.match(docxDoc, /另存为/);
+
+  const finalReview = readFileSync(join(skillRoot, "references", "final-review.md"), "utf8");
+  assert.match(finalReview, /双层呈现/);
+  assert.match(finalReview, /response-template\.md/);
+  assert.match(finalReview, /技术溯源/);
+
+  const responseTemplatePath = join(skillRoot, "references", "response-template.md");
+  assert.ok(existsSync(responseTemplatePath));
+  const responseTemplate = readFileSync(responseTemplatePath, "utf8");
+  assert.match(responseTemplate, /不输出空板块/);
+  assert.match(responseTemplate, /技术溯源/);
+  assert.match(responseTemplate, /术语白话转译/);
+
+  assert.ok(existsSync(join(skillRoot, "references", "latex.md")));
+  assert.ok(existsSync(join(skillRoot, "references", "docx.md")));
+  assert.ok(existsSync(join(skillRoot, "references", "pdf-audit.md")));
+  assert.ok(existsSync(join(skillRoot, "scripts", "docx-tool.py")));
+  assert.ok(existsSync(join(skillRoot, "scripts", "docx-to-pdf.mjs")));
+  assert.ok(existsSync(join(skillRoot, "scripts", "audit-pdf.mjs")));
 });
 
 test("all local Markdown links resolve inside the skill", () => {
@@ -141,6 +158,7 @@ test("the format manifest is complete, typed, and source-backed", () => {
   assert.deepEqual(manifest.dimensions.language, ["chinese", "english"]);
   assert.deepEqual(manifest.dimensions.output, ["print", "electronic"]);
   assert.deepEqual(manifest.dimensions.secrecy, ["public", "secret"]);
+  assert.deepEqual(manifest.dimensions.sourceFormat, ["latex", "docx", "pdf"]);
 
   const sourceIds = new Set(manifest.sources.map((source) => source.id));
   for (const expected of [
@@ -175,7 +193,7 @@ test("the format manifest is complete, typed, and source-backed", () => {
     assert.ok(sourceIds.has(rule.source.id), `${rule.id} has unknown source`);
     assert.ok(rule.source.locator.trim(), `${rule.id} lacks source locator`);
     assert.ok(
-      ["automatic", "configure", "author", "manual-review", "department"].includes(
+      ["automatic", "configure", "author", "manual-review", "department", "not-applicable"].includes(
         rule.thuthesis.status,
       ),
       `${rule.id} has invalid ThuThesis status`,
@@ -250,11 +268,94 @@ test("the requirement query filters a concrete thesis profile", () => {
     language: "chinese",
     output: "electronic",
     secrecy: "public",
+    sourceFormat: "latex",
   });
   assert.ok(payload.requirements.length > 40);
   for (const rule of payload.requirements) {
     assert.ok(applies(rule, payload.profile), `${rule.id} leaked across profiles`);
   }
+});
+
+test("the requirement query filters docx and pdf source formats cleanly", () => {
+  const baseArgs = [
+    queryScript,
+    "--degree",
+    "master",
+    "--degree-type",
+    "academic",
+    "--language",
+    "chinese",
+    "--output",
+    "electronic",
+    "--secrecy",
+    "public",
+    "--format",
+    "json",
+  ];
+
+  const docxResult = spawnSync(
+    process.execPath,
+    [...baseArgs, "--source-format", "docx"],
+    { encoding: "utf8" },
+  );
+  assert.equal(docxResult.status, 0, docxResult.stderr);
+  const docxPayload = JSON.parse(docxResult.stdout);
+  assert.equal(docxPayload.profile.sourceFormat, "docx");
+  const docxIds = new Set(docxPayload.requirements.map((rule) => rule.id));
+  assert.ok(docxIds.has("docx.safe-archive"));
+  assert.ok(docxIds.has("docx.page-section-layout"));
+  assert.ok(!docxIds.has("build.release"));
+  assert.ok(!docxIds.has("citations.thuthesis-styles"));
+  assert.ok(!docxIds.has("pdf-audit.read-only-boundary"));
+
+  const pdfResult = spawnSync(
+    process.execPath,
+    [...baseArgs, "--source-format", "pdf"],
+    { encoding: "utf8" },
+  );
+  assert.equal(pdfResult.status, 0, pdfResult.stderr);
+  const pdfPayload = JSON.parse(pdfResult.stdout);
+  assert.equal(pdfPayload.profile.sourceFormat, "pdf");
+  const pdfIds = new Set(pdfPayload.requirements.map((rule) => rule.id));
+  assert.ok(pdfIds.has("pdf-audit.read-only-boundary"));
+  assert.ok(pdfIds.has("pdf-audit.verification-ceiling"));
+  assert.ok(!pdfIds.has("build.release"));
+  assert.ok(!pdfIds.has("docx.safe-archive"));
+  assert.ok(!pdfIds.has("pdf.reproducible"));
+
+  const invalidResult = spawnSync(
+    process.execPath,
+    [...baseArgs, "--source-format", "html"],
+    { encoding: "utf8" },
+  );
+  assert.equal(invalidResult.status, 2);
+  assert.match(invalidResult.stderr, /latex.*docx.*pdf/i);
+
+  const docxMarkdown = spawnSync(
+    process.execPath,
+    [
+      queryScript,
+      "--degree",
+      "master",
+      "--degree-type",
+      "academic",
+      "--language",
+      "chinese",
+      "--output",
+      "electronic",
+      "--secrecy",
+      "public",
+      "--source-format",
+      "docx",
+      "--format",
+      "markdown",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(docxMarkdown.status, 0, docxMarkdown.stderr);
+  assert.doesNotMatch(docxMarkdown.stdout, /Word \(\.docx\): check-and-repair/);
+  assert.match(docxMarkdown.stdout, /\*\*page\.content-margins\*\*[\s\S]*?Word \(\.docx\): repair/);
+  assert.match(docxMarkdown.stdout, /\*\*toc\.indentation\*\*[\s\S]*?Word \(\.docx\): template-or-manual/);
 });
 
 test("the requirement query narrows by category and requirement id", () => {

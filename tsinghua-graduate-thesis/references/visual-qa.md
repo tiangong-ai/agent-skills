@@ -2,26 +2,29 @@
 
 机器检查不能证明页面看起来正确。每次最终编译后都要渲染代表页并实际查看。
 
-## 预检
+## 预检与单次跳页渲染
 
 ```bash
 SKILL_DIR='/absolute/path/to/tsinghua-graduate-thesis'
-pdfinfo thesis.pdf
-pdffonts thesis.pdf
+node "$SKILL_DIR/scripts/audit-pdf.mjs" --input thesis.pdf --json
 render_dir=$(mktemp -d "${TMPDIR:-/tmp}/tsinghua-thesis-render.XXXXXX")
 node "$SKILL_DIR/scripts/render-pdf.mjs" \
   --input thesis.pdf \
   --output-dir "$render_dir" \
-  --first-page 1 \
-  --last-page 1 \
+  --pages 1,3,7,9,11,17,21,26,31,34 \
   --probe-page 1 \
   --dpi 150 \
   --json
 ```
 
-要求 A4 页面、预期页数与空白页策略、字体嵌入、书签/元数据和非加密状态符合本次提交要求。若工具支持，先用文本/书签搜索定位页面，再渲染；不要依赖文本抽取判断版式。
+`audit-pdf.mjs` 会只读汇总 `pdfinfo`（含逐页 A4 检查）、`pdffonts`（嵌入、子集、`ToUnicode` 与替代字库检测）以及 `pageMap`（`blankPages`、`detectedRoles` 和最多 10 页的 `recommendedSamplePages`）。要求 A4 页面、预期页数与空白页策略、字体嵌入、书签/元数据和非加密状态符合本次提交要求；不要依赖文本抽取判断版式，也不要自己写 bash/Python 循环逐页扫描 PDF。
 
-`--probe-page` 必须是已知含可见文字或图形的页面。对不连续的代表页分别运行命令，并为每轮使用新的空输出目录。需要锁定 renderer 时可重复传入 `--candidate /absolute/path/to/pdftoppm`；未传时脚本依次检查 `PDFTOPPM`、`PATH` 和常见 Homebrew 位置。
+`--probe-page` 必须是已知含可见文字或图形的页面。**只针对 `pageMap.recommendedSamplePages`（或最多 10 个代表页）使用 `--pages` 一次渲染至 `mktemp -d` 系统临时目录**（绝不把整本几十页论文全量渲染为 PNG，也绝不把临时截图或中间文件写进用户论文目录）。需要锁定 renderer 时可重复传入 `--candidate /absolute/path/to/pdftoppm`；未传时脚本依次检查 `PDFTOPPM`、`PATH` 和常见 Homebrew 位置。
+
+## 抽查预算与止损规则
+
+- **单次渲染、分批看图**：每步只查看 2–3 张代表页截图（避免单步传图过多被环境丢弃后触发逐张重看循环），**已查看过的同一页 PNG 不要重复反复读取**，**全部视觉看图总计不超过 5 步**。
+- **严禁微观裁图或 `fitz` 测量脚本**：禁止自写 `PyMuPDF`/`fitz`/`Pillow`/`pdftotext -bbox-layout` 脚本测量边界像素，也不要为了亚磅级偏差裁切 `crop` 局部小图；看清代表页显性排版问题后立即收口或进入修复/报告阶段。
 
 ## Renderer 健康门禁
 
@@ -50,6 +53,10 @@ node "$SKILL_DIR/scripts/render-pdf.mjs" \
 
 ## 迭代规则
 
-发现缺陷后回到 LaTeX 源或配置修复，重新完整编译，再渲染受影响页以及相邻页。不要直接编辑最终 PDF 来掩盖源文件问题。
+- **LaTeX 模式**：发现缺陷后回到 LaTeX 源或配置修复，重新完整编译，再渲染受影响页以及相邻页。
+- **Word (`.docx`) 模式**：回到 `.docx` 修复副本调整节属性、样式或域，重新导出 PDF（`scripts/docx-to-pdf.mjs` 或 Microsoft Word）后再渲染复查。
+- **PDF 只读审计模式**：绝不直接编辑最终 PDF；逐条输出“页码 + 规则 ID + 缺陷 + 返源修复建议”。
 
-只有 helper 确认 renderer 健康，且最新一轮代表页检查没有可见缺陷，才能将视觉状态标记为“已验证”。如最终字体环境、院系专用规则、真实扫描页或健康 renderer 缺失，只能标记“有条件通过”或“未验证”。
+无论哪种模式，都不要直接编辑最终 PDF 来掩盖源文件问题。
+
+只有 helper 确认 renderer 健康，且最新一轮代表页检查没有可见缺陷，才能将视觉状态标记为“已验证”。如最终字体环境（例如替代 TeX 字库或非 Windows Word/LibreOffice 导出）、院系专用规则、真实扫描页、可编辑源文件或健康 renderer 缺失，只能标记“有条件通过”或“未验证”。

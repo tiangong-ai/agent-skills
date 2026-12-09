@@ -116,7 +116,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-auto-research --skill tiangong-kb-sci-search
   ```
-- Install the Tsinghua graduate thesis LaTeX workflow:
+- Install the Tsinghua graduate thesis workflow (LaTeX, Word `.docx`, and PDF audit):
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```

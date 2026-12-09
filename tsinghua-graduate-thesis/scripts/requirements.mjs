@@ -17,11 +17,16 @@ const flagToDimension = {
   "secrecy": "secrecy",
 };
 
+const optionalFlagToDimension = {
+  "source-format": { dimension: "sourceFormat", defaultValue: "latex" },
+};
+
 function usage() {
   return [
     "Usage: requirements.mjs --degree master|doctor --degree-type academic|professional",
     "  --language chinese|english --output print|electronic --secrecy public|secret",
-    "  [--categories id,id] [--id requirement-id] [--format markdown|json]",
+    "  [--source-format latex|docx|pdf] [--categories id,id] [--id requirement-id]",
+    "  [--format markdown|json]",
   ].join("\n");
 }
 
@@ -59,6 +64,14 @@ function buildProfile(options) {
     }
     profile[dimension] = value;
   }
+  for (const [flag, config] of Object.entries(optionalFlagToDimension)) {
+    const value = options[flag] ?? config.defaultValue;
+    const allowed = manifest.dimensions[config.dimension];
+    if (!allowed.includes(value)) {
+      fail(`Invalid --${flag} value '${value}'; expected ${allowed.join(" or ")}`);
+    }
+    profile[config.dimension] = value;
+  }
   return profile;
 }
 
@@ -85,6 +98,22 @@ function selectRequirements(profile, options) {
   return selected;
 }
 
+function formatImplementationLine(rule, sourceFormat) {
+  if (sourceFormat === "docx") {
+    const status =
+      rule.docx?.status ??
+      (["automatic", "configure"].includes(rule.thuthesis.status)
+        ? "template-or-manual"
+        : rule.thuthesis.status);
+    return `  - Word (.docx): ${status}`;
+  }
+  if (sourceFormat === "pdf") {
+    const status = rule.pdfAudit?.status ?? "manual-review";
+    return `  - PDF 审计: ${status}`;
+  }
+  return `  - ThuThesis: ${rule.thuthesis.status}`;
+}
+
 function renderMarkdown(profile, requirements) {
   const lines = [
     "# 清华研究生学位论文格式清单",
@@ -94,6 +123,7 @@ function renderMarkdown(profile, requirements) {
     `- language: ${profile.language}`,
     `- output: ${profile.output}`,
     `- secrecy: ${profile.secrecy}`,
+    `- source-format: ${profile.sourceFormat}`,
     `- baseline: ThuThesis ${manifest.baseline.thuthesisVersion}; guide ${manifest.baseline.graduateGuideVersion} + ${manifest.baseline.deltaVersion} delta`,
     "",
   ];
@@ -107,7 +137,7 @@ function renderMarkdown(profile, requirements) {
     lines.push(
       `- [ ] **${rule.id}** (${rule.severity}) ${rule.requirement}`,
       `  - 来源: ${rule.source.id} ${rule.source.locator}`,
-      `  - ThuThesis: ${rule.thuthesis.status}`,
+      formatImplementationLine(rule, profile.sourceFormat),
       `  - 验证: ${rule.verification.join("；")}`,
     );
   }
