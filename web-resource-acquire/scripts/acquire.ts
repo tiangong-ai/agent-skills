@@ -10,6 +10,7 @@ import {
   runHeadedInteractive,
 } from "./lib/headed.ts";
 import { runHttpAcquire } from "./lib/http.ts";
+import { validateLoopbackCdpUrl } from "./lib/ssrf.ts";
 import type {
   AcquireKind,
   AcquireMode,
@@ -37,7 +38,8 @@ Fetch options:
   --click-text <text>                Visible link/button text to click in headless mode
   --wait-selector <css>              Wait for selector in headless mode
   --wait-ms <ms>                     Extra post-load settle time in ms (default: 800)
-  --timeout-sec <sec>                Request/navigation timeout in sec (default: 30)
+  --timeout-sec <sec>                Request/navigation/stall timeout in sec (default: 30)
+  --max-total-sec <sec>              Hard total download cap in sec (default: max(10*timeout-sec, 600))
   --max-bytes <n>                    Maximum payload bytes (default: 209715200)
   --allow-headed                     In auto mode, wait interactively in headed browser if escalated
   --notify                           Trigger native OS notification when human action is needed
@@ -48,6 +50,10 @@ Fetch options:
   --browser-bin <path>               Explicit Chrome/Chromium binary path
   --profile-dir <dir>                Dedicated isolated headed browser profile directory
   --browser-app <name>               macOS app name for native open (default: Google Chrome)
+  --cdp-url <url>                    Attach to user-started loopback CDP endpoint (http:// or ws:// on 127.0.0.1/localhost/[::1])
+  --ai-targeted                      Strip prompt-injection/hidden DOM & write clean Markdown (.md)
+  --capture-network                  Capture XHR/document network responses into networkResources & .network-links.json
+  --allow-private-ip                 Allow private/loopback/reserved IPs (SSRF guardrail blocks them by default)
   --header "Key: Value"              Extra HTTP header (repeatable)
   --log-file <abs-path>              Append non-secret JSONL execution log
   --no-save-page                     Do not save HTML/TXT/links files for page mode
@@ -225,6 +231,7 @@ async function handleFetch(argv: string[]): Promise<number> {
   let waitSelector: string | undefined;
   let waitMs = 800;
   let timeoutSec = 30;
+  let maxTotalSec: number | undefined;
   let maxBytes = 200 * 1024 * 1024;
   let allowHeaded = false;
   let notify = false;
@@ -235,6 +242,10 @@ async function handleFetch(argv: string[]): Promise<number> {
   let browserBin: string | undefined;
   let profileDir: string | undefined;
   let browserApp: string | undefined;
+  let cdpUrl: string | undefined;
+  let aiTargeted = false;
+  let captureNetwork = false;
+  let allowPrivateIp = false;
   let logFile: string | undefined;
   let savePage = true;
   let overwrite = false;
@@ -284,6 +295,10 @@ async function handleFetch(argv: string[]): Promise<number> {
       const [val, nextIdx] = takeValue(argv, i, flag);
       i = nextIdx;
       timeoutSec = parsePositiveInt(val, flag);
+    } else if (flag === "--max-total-sec") {
+      const [val, nextIdx] = takeValue(argv, i, flag);
+      i = nextIdx;
+      maxTotalSec = parsePositiveInt(val, flag);
     } else if (flag === "--max-bytes") {
       const [val, nextIdx] = takeValue(argv, i, flag);
       i = nextIdx;
@@ -308,6 +323,14 @@ async function handleFetch(argv: string[]): Promise<number> {
       [profileDir, i] = takeValue(argv, i, flag);
     } else if (flag === "--browser-app") {
       [browserApp, i] = takeValue(argv, i, flag);
+    } else if (flag === "--cdp-url") {
+      [cdpUrl, i] = takeValue(argv, i, flag);
+    } else if (flag === "--ai-targeted") {
+      aiTargeted = true;
+    } else if (flag === "--capture-network") {
+      captureNetwork = true;
+    } else if (flag === "--allow-private-ip") {
+      allowPrivateIp = true;
     } else if (flag === "--log-file") {
       [logFile, i] = takeValue(argv, i, flag);
     } else if (flag === "--header") {
@@ -330,6 +353,15 @@ async function handleFetch(argv: string[]): Promise<number> {
   if (!url) throw new ArgError("fetch requires --url");
   if (!outDir) throw new ArgError("fetch requires --out-dir");
 
+  let validatedCdpUrl: string | undefined;
+  if (cdpUrl) {
+    try {
+      validatedCdpUrl = validateLoopbackCdpUrl(cdpUrl);
+    } catch (err) {
+      throw new ArgError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const options: FetchOptions = {
     url: validateHttpUrl(url),
     outDir: path.resolve(outDir),
@@ -342,6 +374,7 @@ async function handleFetch(argv: string[]): Promise<number> {
     waitSelector,
     waitMs,
     timeoutSec,
+    maxTotalSec,
     maxBytes,
     allowHeaded,
     notify,
@@ -352,6 +385,10 @@ async function handleFetch(argv: string[]): Promise<number> {
     browserBin,
     profileDir,
     browserApp,
+    cdpUrl: validatedCdpUrl,
+    aiTargeted,
+    captureNetwork,
+    allowPrivateIp,
     logFile,
     headers,
     savePage,
@@ -360,6 +397,9 @@ async function handleFetch(argv: string[]): Promise<number> {
   };
 
   if (mode === "http") {
+    if (options.cdpUrl) {
+      throw new ArgError("--cdp-url cannot be combined with --mode http");
+    }
     const res = await runHttpAcquire(options, runId, startedAtMs);
     return await emitResult(res, logFile, asJson);
   }
@@ -390,6 +430,11 @@ async function handleFetch(argv: string[]): Promise<number> {
       startedAtMs,
     });
     return await emitResult(res, logFile, asJson);
+  }
+
+  if (options.cdpUrl) {
+    const cdpRes = await runHeadlessAcquire(options, runId, startedAtMs);
+    return await emitResult(cdpRes, logFile, asJson);
   }
 
   // Progressive auto mode: HTTP -> Headless (if needed) -> Headed (when allowed or surfaced cleanly)
@@ -597,8 +642,15 @@ async function main(): Promise<void> {
     process.exitCode = await handleHeadedPrepare(rest);
   } else if (subcommand === "headed-finalize") {
     process.exitCode = await handleHeadedFinalize(rest);
+  } else if (
+    subcommand.startsWith("--") &&
+    [subcommand, ...rest].some((arg) => arg === "--url" || arg.startsWith("--url="))
+  ) {
+    process.exitCode = await handleFetch([subcommand, ...rest]);
   } else {
-    throw new ArgError(`Unknown subcommand: ${subcommand}`);
+    throw new ArgError(
+      `Unknown subcommand: ${subcommand}. Supported subcommands: doctor, fetch, headed-prepare, headed-finalize.`,
+    );
   }
 }
 

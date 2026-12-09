@@ -13,7 +13,7 @@ checkPaths:
   - README.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-08
+lastReviewedAt: 2026-12-09
 lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
 ---
 
@@ -111,7 +111,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
   ```
-- 安装渐进式网页与文件获取工具（HTTP 优先 → Headless Chromium → 本机有界面浏览器交接）:
+- 安装渐进式网页与文件获取工具（HTTP 优先 → Headless/CDP 浏览器（含 SSRF 护栏、`--max-total-sec` 总时长上限、`--url` 快捷入口、`--ai-targeted` Markdown 与 `--capture-network`）→ 本机有界面浏览器 / `--cdp-url` 接力）:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill web-resource-acquire
   ```

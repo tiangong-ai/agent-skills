@@ -1,4 +1,4 @@
 interface:
   display_name: "Web Resource Acquire"
-  short_description: "Progressively acquire web pages, reports, EPDs, and SI files"
-  default_prompt: "Use $web-resource-acquire to progressively retrieve web pages or files (HTTP first, then isolated headless Chromium, then headed native browser handoff when login or verification is required) into an isolated output directory."
+  short_description: "Progressively acquire web pages, reports, EPDs, and SI files with SSRF and Markdown sanitization"
+  default_prompt: "Use $web-resource-acquire to progressively retrieve web pages or files (HTTP first with SSRF private-IP guard, then isolated headless or loopback --cdp-url Chromium with --ai-targeted Markdown and --capture-network XHR sniffing, then headed native browser handoff) into an isolated output directory."

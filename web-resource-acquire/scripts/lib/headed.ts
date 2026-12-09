@@ -191,7 +191,7 @@ export async function prepareHeadedHandoff(input: {
   if (input.notify) {
     notifyHuman(
       "Web Resource Acquire - Action Needed",
-      `Please verify/download the file from:\n${input.url}\n\nSave into: ${watchDir}`,
+      `After signing in inside your browser, manually click Download / Save into:\n${watchDir}\n\nURL: ${input.url}\n(Agent cannot click inside your personal Chrome profile.)`,
     );
   }
 
@@ -205,7 +205,7 @@ export async function prepareHeadedHandoff(input: {
     requestedUrl: input.url,
     modeRequested: "headed",
     modeUsed: "headed",
-    reason: `Waiting for user-authorized browser download into ${watchDir}.${browserNote ? ` (${browserNote})` : ""}`,
+    reason: `After signing in inside your browser, manually click Download / Save into ${watchDir} (Agent cannot click inside your personal Chrome profile). For batch authorized downloads across multiple URLs, launch a dedicated non-default Chrome with --user-data-dir + --remote-debugging-port and pass --cdp-url.${browserNote ? ` (${browserNote})` : ""}`,
     snapshotPath,
     watchDir,
     nextCommand: `node web-resource-acquire/scripts/acquire.ts headed-finalize --out-dir ${JSON.stringify(safeOutDir)} --snapshot ${JSON.stringify(snapshotPath)}${expectedFlag} --source-url ${JSON.stringify(input.url)} --json`,

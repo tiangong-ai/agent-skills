@@ -9,7 +9,10 @@ import type {
   AcquireResult,
   ExtractedLink,
   FetchOptions,
+  NetworkResourceEntry,
 } from "./types.ts";
+import { htmlToCleanMarkdown } from "./markdown.ts";
+import { assertPublicUrl, SsrfBlockedError } from "./ssrf.ts";
 import {
   commitFileWithManifest,
   deriveFilenameFromResponse,
@@ -404,27 +407,163 @@ interface DomSnapshot {
   links: Array<{ href: string; text: string; downloadAttr: string | null }>;
 }
 
+async function resolveCdpWsUrl(cdpUrl: string, timeoutMs: number): Promise<string> {
+  const parsed = new URL(cdpUrl);
+  if (parsed.protocol === "ws:") {
+    return parsed.toString();
+  }
+  const versionUrl = new URL("/json/version", `${parsed.protocol}//${parsed.host}`).toString();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 10000));
+  try {
+    const resp = await fetch(versionUrl, { signal: controller.signal });
+    if (!resp.ok) {
+      throw new Error(`CDP /json/version returned HTTP ${resp.status}`);
+    }
+    const payload = (await resp.json()) as { webSocketDebuggerUrl?: string };
+    if (!payload.webSocketDebuggerUrl) {
+      throw new Error("CDP /json/version did not include webSocketDebuggerUrl.");
+    }
+    return payload.webSocketDebuggerUrl;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const NETWORK_DOCUMENT_EXTS = new Set([
+  ".pdf",
+  ".xlsx",
+  ".xls",
+  ".docx",
+  ".doc",
+  ".pptx",
+  ".csv",
+  ".tsv",
+  ".zip",
+  ".ods",
+  ".odt",
+  ".xml",
+]);
+
+function classifyNetworkResource(
+  urlStr: string,
+  status: number | undefined,
+  mimeType: string | null,
+  resourceType: string,
+): NetworkResourceEntry {
+  let guessedExt: string | null = null;
+  try {
+    const ext = path.posix.extname(new URL(urlStr).pathname).toLowerCase();
+    if (ext && (NETWORK_DOCUMENT_EXTS.has(ext) || ext === ".json")) {
+      guessedExt = ext;
+    }
+  } catch {
+    guessedExt = null;
+  }
+
+  const ct = (mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const hasDocMime =
+    ct.includes("application/pdf") ||
+    ct.includes("spreadsheetml") ||
+    ct.includes("wordprocessingml") ||
+    ct.includes("ms-excel") ||
+    ct.includes("application/zip") ||
+    ct.includes("text/csv") ||
+    ct.includes("tab-separated-values") ||
+    ct === "application/octet-stream";
+
+  const hasApiDocHint =
+    (resourceType === "XHR" || resourceType === "Fetch") &&
+    (Boolean(guessedExt && guessedExt !== ".json") ||
+      hasDocMime ||
+      (ct.includes("json") && /(download|export|report|epd|document|attachment|file|supplement)/i.test(urlStr)));
+
+  const isDocumentCandidate =
+    (status === undefined || (status >= 200 && status < 400)) &&
+    (Boolean(guessedExt && NETWORK_DOCUMENT_EXTS.has(guessedExt)) || hasDocMime || hasApiDocHint);
+
+  return {
+    url: urlStr,
+    ...(status !== undefined ? { status } : {}),
+    mimeType,
+    resourceType,
+    guessedExt,
+    isDocumentCandidate,
+  };
+}
+
+function mergeNetworkCandidatesIntoLinks(
+  links: ExtractedLink[],
+  networkResources: NetworkResourceEntry[],
+): ExtractedLink[] {
+  const seen = new Set(links.map((l) => l.href));
+  const merged = [...links];
+  for (const res of networkResources) {
+    if (!res.isDocumentCandidate || seen.has(res.url)) continue;
+    seen.add(res.url);
+    merged.push({
+      href: res.url,
+      text: `[${res.resourceType}] ${res.mimeType ?? res.guessedExt ?? "document"}`,
+      downloadAttr: null,
+      guessedExt: res.guessedExt,
+    });
+  }
+  return merged;
+}
+
 async function captureDomSnapshot(
   client: CdpClient,
   sessionId: string,
+  aiTargeted: boolean,
 ): Promise<DomSnapshot> {
   return await evaluateJson<DomSnapshot>(
     client,
     sessionId,
-    `(() => {
+    `((aiTargeted) => {
       const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 200).map((a) => ({
         href: a.href,
         text: (a.innerText || a.textContent || '').replace(/\\s+/g, ' ').trim(),
         downloadAttr: a.hasAttribute('download') ? (a.getAttribute('download') || '') : null,
       }));
+      let htmlOut = document.documentElement ? document.documentElement.outerHTML : '';
+      let textOut = document.body ? (document.body.innerText || '') : '';
+      if (aiTargeted && document.body) {
+        const hiddenMarkers = [];
+        const bodyNodes = Array.from(document.body.querySelectorAll('*'));
+        for (let idx = 0; idx < bodyNodes.length; idx++) {
+          const node = bodyNodes[idx];
+          const style = window.getComputedStyle(node);
+          const fontSize = parseFloat(style.fontSize || '12');
+          if (
+            node.hasAttribute('hidden') ||
+            node.getAttribute('aria-hidden') === 'true' ||
+            style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            style.opacity === '0' ||
+            (Number.isFinite(fontSize) && fontSize === 0)
+          ) {
+            hiddenMarkers.push(idx);
+          }
+        }
+        const cloneBody = document.body.cloneNode(true);
+        const cloneNodes = Array.from(cloneBody.querySelectorAll('*'));
+        for (let j = hiddenMarkers.length - 1; j >= 0; j--) {
+          const target = cloneNodes[hiddenMarkers[j]];
+          if (target && target.parentNode) target.parentNode.removeChild(target);
+        }
+        cloneBody.querySelectorAll('script,style,noscript,template,nav,footer,aside').forEach((n) => n.remove());
+        const headTitle = document.title ? ('<head><title>' + document.title.replace(/</g, '&lt;') + '</title></head>') : '';
+        htmlOut = '<!doctype html><html>' + headTitle + '<body>' + cloneBody.innerHTML + '</body></html>';
+        textOut = (cloneBody.textContent || textOut).replace(/\\s+/g, ' ').trim();
+      }
       return {
         finalUrl: location.href,
         title: document.title || '',
-        html: document.documentElement ? document.documentElement.outerHTML : '',
-        text: document.body ? (document.body.innerText || '') : '',
+        html: htmlOut,
+        text: textOut,
         links,
       };
-    })()`,
+    })(${JSON.stringify(aiTargeted)})`,
   );
 }
 
@@ -450,11 +589,12 @@ async function waitForDownloadWithStallTimeout(input: {
   downloadDonePromise: Promise<DownloadState>;
   downloadPath: string;
   stallTimeoutMs: number;
+  maxTotalMs?: number;
   maxBytes: number;
 }): Promise<DownloadState> {
-  const { downloads, downloadDonePromise, downloadPath, stallTimeoutMs, maxBytes } = input;
+  const { downloads, downloadDonePromise, downloadPath, stallTimeoutMs, maxTotalMs, maxBytes } = input;
   const waitStart = Date.now();
-  const hardCapMs = Math.max(stallTimeoutMs * 10, 600_000);
+  const hardCapMs = maxTotalMs ?? Math.max(stallTimeoutMs * 10, 600_000);
   let lastDirBytes = getDirTotalBytes(downloadPath);
   let lastDirActivityAtMs = Date.now();
   let earlyTerminal: DownloadState | undefined;
@@ -517,7 +657,7 @@ async function waitForDownloadWithStallTimeout(input: {
 }
 
 /**
- * Tier 2: Isolated headless Chromium retrieval via Chrome DevTools Protocol (CDP).
+ * Tier 2: Isolated headless Chromium or attached loopback CDP retrieval via Chrome DevTools Protocol.
  */
 export async function runHeadlessAcquire(
   options: FetchOptions,
@@ -526,8 +666,37 @@ export async function runHeadlessAcquire(
   priorAttempts: AcquireAttempt[] = [],
 ): Promise<AcquireResult> {
   const attemptStart = Date.now();
-  const browser = discoverBrowserBinary(options.browserBin);
-  if (!browser) {
+  try {
+    await assertPublicUrl(options.url, { allowPrivateIp: options.allowPrivateIp });
+  } catch (err) {
+    if (err instanceof SsrfBlockedError) {
+      return {
+        status: "error",
+        runId,
+        requestedUrl: options.url,
+        modeRequested: options.mode,
+        modeUsed: "headless",
+        errorCode: "PRIVATE_IP_BLOCKED",
+        reason: err.message,
+        attempts: [
+          ...priorAttempts,
+          {
+            mode: "headless",
+            outcome: "error",
+            durationMs: Date.now() - attemptStart,
+            errorCode: "PRIVATE_IP_BLOCKED",
+            reason: err.message,
+          },
+        ],
+        timingsMs: { total: Date.now() - startedAtMs },
+      };
+    }
+    throw err;
+  }
+
+  const isRemoteCdp = Boolean(options.cdpUrl);
+  const browser = isRemoteCdp ? null : discoverBrowserBinary(options.browserBin);
+  if (!isRemoteCdp && !browser) {
     const attempt: AcquireAttempt = {
       mode: "headless",
       outcome: "escalation_required",
@@ -553,21 +722,29 @@ export async function runHeadlessAcquire(
   const profileDir = path.join(tmpRunDir, "profile");
   const downloadPath = path.join(tmpRunDir, "downloads");
 
-  await mkdir(profileDir, { recursive: true, mode: 0o700 });
+  if (!isRemoteCdp) {
+    await mkdir(profileDir, { recursive: true, mode: 0o700 });
+  }
   await mkdir(downloadPath, { recursive: true, mode: 0o700 });
 
   let child: ChildProcess | null = null;
   let client: CdpClient | null = null;
+  let createdTargetId: string | null = null;
 
   try {
     const timeoutMs = options.timeoutSec * 1000;
-    const launched = await launchHeadlessBrowser(
-      browser,
-      profileDir,
-      Math.min(timeoutMs, 20000),
-    );
-    child = launched.child;
-    client = await CdpClient.connect(launched.wsUrl, 10000);
+    const wsUrl = isRemoteCdp
+      ? await resolveCdpWsUrl(options.cdpUrl!, timeoutMs)
+      : await (async () => {
+          const launched = await launchHeadlessBrowser(
+            browser!,
+            profileDir,
+            Math.min(timeoutMs, 20000),
+          );
+          child = launched.child;
+          return launched.wsUrl;
+        })();
+    client = await CdpClient.connect(wsUrl, 10000);
 
     await client.send("Browser.setDownloadBehavior", {
       behavior: "allowAndName",
@@ -622,6 +799,7 @@ export async function runHeadlessAcquire(
       "Target.createTarget",
       { url: "about:blank" },
     );
+    createdTargetId = targetId;
     const { sessionId } = await client.send<{ sessionId: string }>(
       "Target.attachToTarget",
       { targetId, flatten: true },
@@ -645,6 +823,7 @@ export async function runHeadlessAcquire(
     });
     let mainStatus: number | undefined;
     let mainContentType: string | null = null;
+    const networkMap = new Map<string, NetworkResourceEntry>();
 
     client.on("Page.loadEventFired", (_p, sid) => {
       if (sid === sessionId) loadFiredResolve?.();
@@ -652,10 +831,20 @@ export async function runHeadlessAcquire(
 
     client.on("Network.responseReceived", (params, sid) => {
       if (sid !== sessionId) return;
-      if (params.type === "Document" && params.response && typeof params.response === "object") {
+      if (params.response && typeof params.response === "object") {
         const resp = params.response as Record<string, unknown>;
-        if (typeof resp.status === "number") mainStatus = resp.status;
-        if (typeof resp.mimeType === "string") mainContentType = resp.mimeType;
+        if (params.type === "Document") {
+          if (typeof resp.status === "number") mainStatus = resp.status;
+          if (typeof resp.mimeType === "string") mainContentType = resp.mimeType;
+        }
+        if (options.captureNetwork && networkMap.size < 200 && typeof resp.url === "string") {
+          if (resp.url.startsWith("http://") || resp.url.startsWith("https://")) {
+            const status = typeof resp.status === "number" ? resp.status : undefined;
+            const mimeType = typeof resp.mimeType === "string" ? resp.mimeType : null;
+            const resourceType = typeof params.type === "string" ? params.type : "Other";
+            networkMap.set(resp.url, classifyNetworkResource(resp.url, status, mimeType, resourceType));
+          }
+        }
       }
     });
 
@@ -736,6 +925,7 @@ export async function runHeadlessAcquire(
         downloadDonePromise,
         downloadPath,
         stallTimeoutMs: timeoutMs,
+        maxTotalMs: options.maxTotalSec !== undefined ? options.maxTotalSec * 1000 : undefined,
         maxBytes: options.maxBytes,
       });
 
@@ -803,7 +993,7 @@ export async function runHeadlessAcquire(
           kind: "file",
           contentType: mainContentType,
           detectedFormat: inspection.detectedFormat,
-          accessBasis: "headless_browser",
+          accessBasis: isRemoteCdp ? "user_authorized_browser" : "headless_browser",
           ...(options.parentDoi ? { parentDoi: options.parentDoi } : {}),
           acquiredAt: new Date().toISOString(),
           ...(mainStatus ? { httpStatus: mainStatus } : {}),
@@ -811,6 +1001,7 @@ export async function runHeadlessAcquire(
         },
       });
 
+      const networkResources = options.captureNetwork ? Array.from(networkMap.values()) : undefined;
       return {
         status: "ok",
         runId,
@@ -826,6 +1017,7 @@ export async function runHeadlessAcquire(
           detectedFormat: inspection.detectedFormat,
           contentType: mainContentType,
         },
+        ...(networkResources ? { networkResources } : {}),
         manifestPath: committed.manifestPath,
         attempts: [
           ...priorAttempts,
@@ -836,7 +1028,38 @@ export async function runHeadlessAcquire(
     }
 
     // No download triggered; inspect rendered DOM (with hydration wait if blank)
-    let domSnapshot = await captureDomSnapshot(client, sessionId);
+    let domSnapshot = await captureDomSnapshot(client, sessionId, options.aiTargeted);
+    if (domSnapshot.finalUrl.startsWith("http://") || domSnapshot.finalUrl.startsWith("https://")) {
+      try {
+        await assertPublicUrl(domSnapshot.finalUrl, { allowPrivateIp: options.allowPrivateIp });
+      } catch (err) {
+        if (err instanceof SsrfBlockedError) {
+          return {
+            status: "error",
+            runId,
+            requestedUrl: options.url,
+            finalUrl: domSnapshot.finalUrl,
+            modeRequested: options.mode,
+            modeUsed: "headless",
+            errorCode: "PRIVATE_IP_BLOCKED",
+            reason: err.message,
+            attempts: [
+              ...priorAttempts,
+              {
+                mode: "headless",
+                outcome: "error",
+                durationMs: Date.now() - attemptStart,
+                httpStatus: mainStatus,
+                errorCode: "PRIVATE_IP_BLOCKED",
+                reason: err.message,
+              },
+            ],
+            timingsMs: { total: Date.now() - startedAtMs },
+          };
+        }
+        throw err;
+      }
+    }
     let challenge = detectChallengeInHtml(
       domSnapshot.html,
       domSnapshot.title,
@@ -864,7 +1087,7 @@ export async function runHeadlessAcquire(
       const hydrationDeadline = Date.now() + Math.min(timeoutMs, 5000);
       while (Date.now() < hydrationDeadline) {
         await delay(500);
-        const retrySnap = await captureDomSnapshot(client, sessionId);
+        const retrySnap = await captureDomSnapshot(client, sessionId, options.aiTargeted);
         const retryLinks = extractLinksFromHtml(retrySnap.html, retrySnap.finalUrl);
         if (retrySnap.text.trim().length > 0 || retryLinks.length > 0) {
           domSnapshot = retrySnap;
@@ -884,6 +1107,11 @@ export async function runHeadlessAcquire(
           break;
         }
       }
+    }
+
+    const networkResources = options.captureNetwork ? Array.from(networkMap.values()) : undefined;
+    if (networkResources && networkResources.length > 0) {
+      parsedLinks = mergeNetworkCandidatesIntoLinks(parsedLinks, networkResources);
     }
 
     if (challenge.detected) {
@@ -906,6 +1134,7 @@ export async function runHeadlessAcquire(
         reason: `${challenge.reasons.join("; ")}. Escalate to headed native browser with human verification.`,
         challenge,
         discoveredLinks: parsedLinks.slice(0, 25),
+        ...(networkResources ? { networkResources } : {}),
         nextCommand: `node web-resource-acquire/scripts/acquire.ts headed-prepare --url ${JSON.stringify(domSnapshot.finalUrl)} --out-dir ${JSON.stringify(safeOutDir)} --open --notify --json`,
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
@@ -983,6 +1212,7 @@ export async function runHeadlessAcquire(
         errorCode: "NO_FILE_DOWNLOAD_TRIGGERED",
         reason: "Rendered page did not trigger a file download; inspect discoveredLinks or use --click-selector / headed mode.",
         discoveredLinks: parsedLinks.slice(0, 30),
+        ...(networkResources ? { networkResources } : {}),
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
       };
@@ -997,6 +1227,13 @@ export async function runHeadlessAcquire(
     );
     const stem = path.posix.parse(baseName).name || "page";
     const htmlBytes = Buffer.from(domSnapshot.html, "utf8");
+    const aiClean = options.aiTargeted
+      ? htmlToCleanMarkdown(domSnapshot.html, domSnapshot.finalUrl, {
+          title: domSnapshot.title,
+          aiTargeted: true,
+        })
+      : null;
+    const outputText = aiClean ? aiClean.text : domSnapshot.text;
 
     const committed = await commitFileWithManifest({
       outDir: safeOutDir,
@@ -1012,7 +1249,7 @@ export async function runHeadlessAcquire(
         kind: "page",
         contentType: "text/html",
         detectedFormat: "html",
-        accessBasis: "headless_browser",
+        accessBasis: isRemoteCdp ? "user_authorized_browser" : "headless_browser",
         ...(options.parentDoi ? { parentDoi: options.parentDoi } : {}),
         acquiredAt: new Date().toISOString(),
         ...(mainStatus ? { httpStatus: mainStatus } : {}),
@@ -1023,10 +1260,20 @@ export async function runHeadlessAcquire(
     const textPath = await writeAtomicallyInDir(
       safeOutDir,
       `${stem}.txt`,
-      domSnapshot.text + "\n",
+      outputText + "\n",
       runId,
       options.overwrite,
     );
+    let markdownPath: string | undefined;
+    if (aiClean) {
+      markdownPath = await writeAtomicallyInDir(
+        safeOutDir,
+        `${stem}.md`,
+        aiClean.markdown,
+        runId,
+        options.overwrite,
+      );
+    }
     const linksPath = await writeAtomicallyInDir(
       safeOutDir,
       `${stem}.links.json`,
@@ -1034,6 +1281,16 @@ export async function runHeadlessAcquire(
       runId,
       options.overwrite,
     );
+    let networkLinksPath: string | undefined;
+    if (networkResources) {
+      networkLinksPath = await writeAtomicallyInDir(
+        safeOutDir,
+        `${stem}.network-links.json`,
+        JSON.stringify(networkResources, null, 2) + "\n",
+        runId,
+        options.overwrite,
+      );
+    }
 
     return {
       status: "ok",
@@ -1046,11 +1303,15 @@ export async function runHeadlessAcquire(
         title: domSnapshot.title,
         htmlPath: committed.savedPath,
         textPath,
+        ...(markdownPath ? { markdownPath } : {}),
         linksPath,
-        textPreview: domSnapshot.text.slice(0, 1200),
-        textLength: domSnapshot.text.length,
+        ...(networkLinksPath ? { networkLinksPath } : {}),
+        ...(aiClean ? { aiTargeted: true, strippedBlocks: aiClean.strippedBlocks } : {}),
+        textPreview: outputText.slice(0, 1200),
+        textLength: outputText.length,
         links: parsedLinks,
       },
+      ...(networkResources ? { networkResources } : {}),
       manifestPath: committed.manifestPath,
       attempts: [
         ...priorAttempts,
@@ -1079,8 +1340,16 @@ export async function runHeadlessAcquire(
       timingsMs: { total: Date.now() - startedAtMs },
     };
   } finally {
+    if (isRemoteCdp && client) {
+      await client.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => undefined);
+      if (createdTargetId) {
+        await client.send("Target.closeTarget", { targetId: createdTargetId }).catch(() => undefined);
+      }
+    }
     await client?.close().catch(() => undefined);
-    await terminateProcess(child);
+    if (!isRemoteCdp) {
+      await terminateProcess(child);
+    }
     if (!options.keepTmp) {
       await rm(tmpRunDir, { recursive: true, force: true }).catch(() => undefined);
     }

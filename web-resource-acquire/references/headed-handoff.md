@@ -22,7 +22,7 @@ node "$SKILL_DIR/scripts/acquire.ts" headed-prepare \
   --json
 ```
 
-2. Wait for the user to complete verification and trigger the download in their native browser.
+2. Wait for the user to sign in inside their browser and **manually click Download / Save into `~/Downloads`** (note: Chrome isolates the user's personal profile from the agent, so signing in inside personal Chrome does not give the agent click control over personal tabs).
 
 3. Finalize the download using the exact snapshot (or explicit `--file` path). `headed-finalize` rejects symlinks, partial `.crdownload`/`.part`/`.tmp` files, pre-snapshot files, ambiguous multi-file matches, and HTML pages masquerading as documents:
 
@@ -52,6 +52,18 @@ node "$SKILL_DIR/scripts/acquire.ts" fetch \
   --json
 ```
 
-## Dedicated Isolated Profile (Optional)
+## Dedicated Isolated Research Browser + Loopback `--cdp-url` (For Batch Authorized Access)
 
-If a dedicated non-default headed profile is explicitly desired instead of the user's main Chrome session, pass `--profile-dir /abs/dedicated-profile`. System default Chrome profile directories are rejected automatically.
+When downloading multiple files under one campus/institutional session without exposing or touching the user's daily personal Chrome profile:
+
+1. Let the user launch a dedicated Chrome instance with a non-default `--user-data-dir` and loopback `--remote-debugging-port` and log in once:
+
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$HOME/.cache/web-resource-acquire-research" \
+  --remote-debugging-port=9222
+```
+
+2. Point batch `fetch` calls at `--cdp-url http://127.0.0.1:9222` (only `127.0.0.1`, `localhost`, or `[::1]` endpoints are accepted; non-loopback endpoints are rejected). `acquire.ts` opens a new tab inside that session, saves the verified file with `accessBasis: "user_authorized_browser"`, resets download behavior, and closes only the tab it created while leaving existing user tabs and the browser open.
+
+If you only want to launch a dedicated isolated profile for manual downloads without CDP attachment, pass `--profile-dir /abs/dedicated-profile` to `headed-prepare` or `--mode headed` (system default Chrome profile directories are refused automatically).

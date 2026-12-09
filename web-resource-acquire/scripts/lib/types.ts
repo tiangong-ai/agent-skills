@@ -67,6 +67,15 @@ export interface AcquireManifest {
   };
 }
 
+export interface NetworkResourceEntry {
+  url: string;
+  status?: number;
+  mimeType: string | null;
+  resourceType: string;
+  guessedExt: string | null;
+  isDocumentCandidate: boolean;
+}
+
 export interface SavedFileOutput {
   path: string;
   filename: string;
@@ -80,7 +89,11 @@ export interface SavedPageOutput {
   title: string;
   htmlPath?: string;
   textPath?: string;
+  markdownPath?: string;
   linksPath?: string;
+  networkLinksPath?: string;
+  aiTargeted?: boolean;
+  strippedBlocks?: number;
   textPreview: string;
   textLength: number;
   links: ExtractedLink[];
@@ -100,6 +113,7 @@ export interface AcquireResult {
   file?: SavedFileOutput;
   page?: SavedPageOutput;
   discoveredLinks?: ExtractedLink[];
+  networkResources?: NetworkResourceEntry[];
   manifestPath?: string;
   snapshotPath?: string;
   watchDir?: string;
@@ -122,6 +136,7 @@ export interface FetchOptions {
   waitSelector?: string;
   waitMs: number;
   timeoutSec: number;
+  maxTotalSec?: number;
   maxBytes: number;
   allowHeaded: boolean;
   notify: boolean;
@@ -132,6 +147,10 @@ export interface FetchOptions {
   browserBin?: string;
   profileDir?: string;
   browserApp?: string;
+  cdpUrl?: string;
+  aiTargeted: boolean;
+  captureNetwork: boolean;
+  allowPrivateIp: boolean;
   logFile?: string;
   headers: Record<string, string>;
   savePage: boolean;
