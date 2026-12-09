@@ -117,3 +117,59 @@ test("the renderer falls through from broken Poppler to a healthy candidate", ()
     rmSync(outputDir, { recursive: true, force: true });
   }
 });
+
+test("render-pdf supports --pages with deduplication on real fixture", () => {
+  const outputDir = mkdtempSync(join(tmpdir(), "tsinghua-pdf-render-pages-"));
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        renderer,
+        "--input",
+        fixture,
+        "--output-dir",
+        outputDir,
+        "--pages",
+        "1,1",
+        "--dpi",
+        "150",
+        "--candidate",
+        healthyRenderer,
+        "--json",
+      ],
+      { encoding: "utf8", env: { ...process.env, PDFTOPPM: "" } },
+    );
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload?.status, "ok");
+    assert.deepEqual(payload?.pages, [1]);
+    assert.equal(payload?.outputs?.length, 1);
+    assert.ok(existsSync(payload.outputs[0]));
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true });
+  }
+});
+
+test("render-pdf rejects combining --pages with --first-page or --last-page", () => {
+  const outputDir = mkdtempSync(join(tmpdir(), "tsinghua-pdf-render-conflict-"));
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        renderer,
+        "--input",
+        fixture,
+        "--output-dir",
+        outputDir,
+        "--pages",
+        "1",
+        "--first-page",
+        "1",
+      ],
+      { encoding: "utf8", env: { ...process.env, PDFTOPPM: "" } },
+    );
+    assert.equal(result.status, 2);
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true });
+  }
+});

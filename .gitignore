@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 **/assets/config.env
 .docpact/runs/
+evals/

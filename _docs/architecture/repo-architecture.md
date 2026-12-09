@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-09
-lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
+lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
 ---
 
 # Skills Repository Architecture
@@ -174,7 +174,12 @@ renderer boundary. It probes a known nonblank page from the actual PDF, rejects
 Poppler language-pack/font failures even when the child process exits zero, and
 may fall through to another explicit or discovered `pdftoppm` candidate. Its
 clean-container suite uses a privacy-safe embedded CID Type 0C Adobe-GB1 PDF and
-a real fault-injected Poppler library; it does not mock renderer stderr.
+a real fault-injected Poppler library; it does not mock renderer stderr. Alongside
+it, `tsinghua-graduate-thesis/scripts/docx-tool.py` provides standard-library
+OOXML inspection and non-destructive copy repair for `.docx` theses (rejecting
+`.docm`/VBA macros and ZIP path traversal), `scripts/docx-to-pdf.mjs` wraps
+isolated headless `soffice` PDF conversion with fidelity caveats, and
+`scripts/audit-pdf.mjs` runs read-only `pdfinfo`/`pdffonts` preflight checks.
 
 `web-resource-acquire` uses the Node HTTP(S) client for checked connections.
 Each redirect receives a fresh address check and custom headers stay on their

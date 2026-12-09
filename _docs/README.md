@@ -13,7 +13,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - _docs/**
 lastReviewedAt: 2026-12-09
-lastReviewedCommit: da13c877154118ef995265f0dd4a853d7d6ddc30
+lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
 ---
 
 # Skills Documentation
