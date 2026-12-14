@@ -338,6 +338,7 @@ def parse_styles(styles_root: ET.Element | None) -> dict[str, dict]:
             "ascii": w_attr(r_fonts, "ascii"),
             "hAnsi": w_attr(r_fonts, "hAnsi"),
             "sizePt": round(sz_half / 2.0, 2) if sz_half is not None else None,
+            "sizeNameZh": PARAMS["sizeNamesByHalfPoint"].get(str(sz_half)),
             "jc": w_attr(jc_el, "val"),
             "line": line_val,
             "linePt": round(line_val / 20.0, 2) if line_val is not None and line_rule in ("exact", "atLeast") else None,

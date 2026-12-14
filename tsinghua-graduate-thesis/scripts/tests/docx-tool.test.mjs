@@ -315,3 +315,26 @@ with zipfile.ZipFile(edge_path, "w", zipfile.ZIP_DEFLATED) as zf:
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test("Word reports exact Chinese names for known half-point sizes without rounding unknown sizes", () => {
+  const result = spawnSync("python3", ["-c", `
+import json, runpy, sys, xml.etree.ElementTree as ET
+module = runpy.run_path(sys.argv[1])
+styles = ET.fromstring("""<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Normal">
+    <w:name w:val="Normal"/><w:rPr><w:sz/></w:rPr>
+  </w:style>
+</w:styles>""")
+tag = module["w_tag"]
+results = []
+for size in [21, 22, 24, 28, 30, 32, 33]:
+    styles.find(".//" + tag("sz")).set(tag("val"), str(size))
+    style = module["parse_styles"](styles)["Normal"]
+    results.append([style["sizePt"], style["sizeNameZh"]])
+print(json.dumps(results))
+`, docxTool], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    [10.5, "五号"], [11, null], [12, "小四"], [14, "四号"], [15, "小三"], [16, "三号"], [16.5, null],
+  ]);
+});

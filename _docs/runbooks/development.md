@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 0865d435ed8f0600d0beb0954153ae26f97a461b
+lastReviewedCommit: d40f4923a98bc7cf882f6a64aa40cd3702fd8b7d
 ---
 
 # Skills Development Runbook
