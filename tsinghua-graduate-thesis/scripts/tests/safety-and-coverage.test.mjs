@@ -203,3 +203,30 @@ test("page-size request runs only pdfinfo", t => {
   assert.ok(!existsSync(stub + ".ran"));
   assert.ok(!("metadata" in audit.pdfInfo));
 });
+
+test("review keeps interpretations of measured facts separate from machine output", t => {
+  const dir = workspace(t);
+  const audit = run("audit-pdf.mjs", ["--input", fixture, "--output-mode", "electronic"]);
+  const file = join(dir, "audit.json");
+  const notes = join(dir, "observations.json");
+  writeFileSync(file, JSON.stringify(audit));
+  const args = ["--audit", file, "--observations", notes];
+  const blank = { ruleId: "page.electronic-blanks", result: "fail", evidence: "machine",
+    repairStatus: "pending", pages: [2], message: "No exception for this print separator." };
+  const metadata = { ruleId: "pdf.bookmarks-metadata", result: "unknown", evidence: "assessment",
+    repairStatus: "confirm", pages: [], message: "Verify the title separately." };
+  const write = items => writeFileSync(notes, JSON.stringify({ inputSha256: audit.inputSha256, items }));
+  write([blank, metadata]);
+  const result = run("review-report.mjs", args);
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.items.filter(i => i.evidence === "assessment").map(i => i.basis),
+    ["pageMap.blankPages", "pdfInfo.metadata"]);
+  assert.equal(result.items.find(i => i.ruleId === blank.ruleId && i.evidence === "machine").result, "unknown");
+  assert.deepEqual(result.coverage.viewedPages, []);
+  assert.equal(result.coverage.bookmarksChecked, false);
+  for (const item of [{ ...blank, pages: [1] }, { ...blank, ruleId: "profile.degree" },
+    { ...metadata, pages: [1] }, { ...blank, result: "pass", repairStatus: "fixed" }]) {
+    write([item]);
+    assert.equal(run("review-report.mjs", args, 2).status, "error");
+  }
+});

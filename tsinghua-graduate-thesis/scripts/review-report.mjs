@@ -7,8 +7,30 @@ const read = path => JSON.parse(readFileSync(path, "utf8"));
 const manifest = read(new URL("../references/format-requirements.json", import.meta.url));
 const rules = new Map(manifest.requirements.map(item => [item.id, item]));
 const results = ["pass", "fail", "unknown", "not_applicable"];
-const evidenceTypes = ["machine", "source", "visual", "human"];
+const evidenceTypes = ["machine", "source", "visual", "human", "assessment"];
 const repairs = ["not_needed", "fixed", "pending", "confirm"];
+
+// A reviewer may interpret an observed field. Never treat their verdict as
+// machine output, mark a repair complete or grant visual coverage from it.
+function assessment(item, pdf) {
+  const pages = item.pages ?? [];
+  let basis;
+  if (item.ruleId === "page.electronic-blanks" && pdf?.outputMode === "electronic" &&
+      pages.length && pages.every(page => pdf.pageMap?.blankPages.includes(page))) {
+    basis = "pageMap.blankPages";
+  } else if (item.ruleId === "pdf.bookmarks-metadata" && pdf?.pdfInfo?.metadata && !pages.length) {
+    basis = "pdfInfo.metadata";
+  } else if (item.ruleId === "pdf.fonts" && pdf?.fonts?.parseComplete && !pages.length) {
+    basis = "fonts.items";
+  } else if (item.ruleId === "pdf.a4-consistency" && pdf?.pdfInfo?.sizesComplete) {
+    basis = "pdfInfo.nonA4Pages";
+    if (pages.some(page => !pdf.pdfInfo.nonA4Pages.some(row => row.page === page))) basis = null;
+  }
+  if (!basis || item.repairStatus === "fixed") {
+    throw new Error(`Unsupported assessment for ${item.ruleId}. Check the audit field and page numbers or provide separate evidence.`);
+  }
+  return { ...item, evidence: "assessment", basis };
+}
 
 function assemble({ audit, docx, observations, requirements }) {
   const pdf = audit && read(audit);
@@ -73,8 +95,8 @@ function assemble({ audit, docx, observations, requirements }) {
     }
   }
   for (const item of notes?.items ?? []) {
-    if (item.evidence === "machine") throw new Error("Machine results must come from the audit helpers.");
-    add(item);
+    const interpretsAudit = ["machine", "assessment"].includes(item.evidence);
+    add(interpretsAudit ? assessment(item, pdf) : item);
   }
   const noted = new Set(items.map(i => i.ruleId));
   const pendingRules = selected?.requirements.map(rule => rule.id).filter(id => !noted.has(id)) ?? null;
