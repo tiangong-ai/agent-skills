@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 7f0dc055ec55892dcf990b6c09019fd3c7f03d72
+lastReviewedCommit: c20e6f915774bbecc4948371a45c7487b74919e4
 ---
 
 # Skills Development Runbook
@@ -140,9 +140,10 @@ independent assessments, follow the [observer guide](../../evals/tsinghua-gradua
 Keep the rubric and prior results outside the test workspace. For first-pass
 changes, replay the same student message in scenarios 11–14, then check
 the short requests and follow-ups in 15–20. Release the revised manuscript
-only after the first reply in 15. Check hashes and actual artifacts after
-the conversation. Passing fixture tests alone does not establish agent
-behavior.
+only after the first reply in 15. After the conversation, check the input
+hashes and compare `addedFiles` against the requested deliverables. Include
+hidden directories when checking for leftover screenshots. Passing fixture
+tests alone does not establish agent behavior.
 
 Run representative script tests when a skill script changes.
 

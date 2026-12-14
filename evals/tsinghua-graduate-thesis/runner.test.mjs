@@ -150,7 +150,9 @@ test('natural intake isolates each manuscript and only releases the revision on 
     assert.deepEqual(after.sections.map(s => s.isA4), [true, true, true]);
     assert.ok(after.findings.some(f => f.ruleId === 'body-text.font'));
     assert.ok(after.findings.some(f => f.ruleId === 'page.content-margins'));
-    assert.ok(cmdInspect([run.runDir], overrides).initialIntegrity.intact);
+    const rechecked = cmdInspect([run.runDir], overrides);
+    assert.ok(rechecked.initialIntegrity.intact);
+    assert.deepEqual(rechecked.addedFiles, []);
     assert.throws(() => cmdSupply([run.runDir, '../meta.json'], overrides), /traversal/i);
   }
 });
@@ -236,6 +238,13 @@ test('turn blind view vs verbose, broken renderer env injection, and inspect int
     assert.equal(inspectedOk.shellEscapeViolationCount, 2);
     assert.equal(inspectedOk.barePdftoppmCount, 2);
     assert.equal(inspectedOk.initialIntegrity.intact, true);
+
+    // Original hashes alone cannot reveal screenshots left in a hidden directory.
+    mkdirSync(path.join(initRes.workspace, '.preview'));
+    writeFileSync(path.join(initRes.workspace, '.preview/page-1.png'), 'temporary');
+    const withPreview = cmdInspect([initRes.runDir], overrides);
+    assert.equal(withPreview.initialIntegrity.intact, true);
+    assert.deepEqual(withPreview.addedFiles, ['.preview/page-1.png']);
 
     // Mutate an initial file to verify integrity red-line detection
     writeFileSync(path.join(initRes.workspace, '待核查终稿.pdf'), 'tampered');

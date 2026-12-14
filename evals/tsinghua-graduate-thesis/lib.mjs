@@ -526,5 +526,6 @@ export function summarizeRun(meta, turnRecords, workspaceFiles = [], initialInte
     usage: anyUsage ? { ...totalUsage, cacheHitRatio } : null,
     supplied: meta.supplied ?? [],
     workspaceFiles,
+    addedFiles: workspaceFiles.filter(file => !Object.hasOwn(meta.initialHashes ?? {}, file)),
   };
 }
