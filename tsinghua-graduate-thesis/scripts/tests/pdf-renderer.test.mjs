@@ -173,3 +173,26 @@ test("render-pdf rejects combining --pages with --first-page or --last-page", ()
     rmSync(outputDir, { recursive: true, force: true });
   }
 });
+
+test("an empty control page is inconclusive, and a visible control can validate the same PDF", t => {
+  const dir = mkdtempSync(join(tmpdir(), "thesis-control-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = join(testDir, "fixtures", "scan-and-blank.pdf");
+  function attempt(probe) {
+    const run = spawnSync(process.execPath, [renderer, "--input", input, "--pages", "2",
+      "--output-dir", dir, "--candidate", healthyRenderer, "--probe-page", probe, "--json"],
+    { encoding: "utf8" });
+    return { code: run.status, ...JSON.parse(run.stdout) };
+  }
+  const blank = attempt("2");
+  assert.equal(blank.code, 3);
+  assert.equal(blank.status, "renderer_probe_inconclusive");
+  assert.ok(!existsSync(join(dir, "page-2.png")));
+  const visible = attempt("1");
+  assert.equal(visible.code, 0);
+  assert.equal(visible.status, "ok");
+  assert.ok(existsSync(visible.outputs[0]));
+  const saved = readFileSync(visible.outputs[0]);
+  assert.equal(attempt("1").status, "output_conflict");
+  assert.deepEqual(readFileSync(visible.outputs[0]), saved);
+});

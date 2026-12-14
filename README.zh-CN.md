@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: c20e6f915774bbecc4948371a45c7487b74919e4
+lastReviewedCommit: 0865d435ed8f0600d0beb0954153ae26f97a461b
 ---
 
 # 天工 AI Skills
@@ -107,7 +107,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
-  附上论文，说“帮我看看格式有没有问题”就能先做只读初查。没有文件时只需补发论文，有多份候选时只需选一份。也可直接问格式数值或指定只查字体、纸张尺寸。
+  附上论文，说“帮我看看格式有没有问题”就能先做只读初查。没有文件时只需补发论文，有多份候选时只需选一份。也可直接问格式数值或指定只查字体、纸张尺寸。默认说明发现和改法，需要留档时可索取检查依据。
   脚本使用 Node.js 24，Word 处理需要 Python 3.11+，PDF 检查需要 Poppler。修复仅生成副本，可选用 LibreOffice 导出预览。
 - 安装天工 KB 导入工作流:
   ```bash

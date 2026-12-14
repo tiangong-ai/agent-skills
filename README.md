@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: c20e6f915774bbecc4948371a45c7487b74919e4
+lastReviewedCommit: 0865d435ed8f0600d0beb0954153ae26f97a461b
 ---
 
 # Tiangong AI Skills
@@ -123,7 +123,8 @@ npm i skills -g
   Attach one manuscript and ask “Can you check the formatting?” for a read-only
   first pass. If no file is available, the assistant asks for one. If there
   are multiple candidates, it asks which one to check. You can also ask
-  a single question or limit the scope.
+  a single question or limit the scope. The reply focuses on findings and
+  next steps. Ask for the technical record if needed.
   The helpers use Node.js 24, Python 3.11+ for Word and Poppler for PDFs.
   LibreOffice is optional for a local preview. Word repairs create a separate copy.
 - Install the Tiangong KB ingest workflow:

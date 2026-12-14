@@ -18,14 +18,16 @@ const flagToDimension = {
 };
 
 const optionalFlagToDimension = {
-  "source-format": { dimension: "sourceFormat", defaultValue: "latex" },
+  "source-format": "sourceFormat",
+  "citation-style": "citationStyle",
 };
 
 function usage() {
   return [
-    "Usage: requirements.mjs --degree master|doctor --degree-type academic|professional",
+    "Usage: requirements.mjs --id requirement-id [filters] [--format markdown|json]",
+    "   or: requirements.mjs --degree master|doctor --degree-type academic|professional",
     "  --language chinese|english --output print|electronic --secrecy public|secret",
-    "  [--source-format latex|docx|pdf] [--categories id,id] [--id requirement-id]",
+    "  [--source-format latex|docx|pdf] [--citation-style numeric|author-year] [--categories id,id]",
     "  [--format markdown|json]",
   ].join("\n");
 }
@@ -45,6 +47,8 @@ function parseArguments(argv) {
     }
     if (!token.startsWith("--")) fail(`Unexpected argument: ${token}`);
     const key = token.slice(2);
+    if (!Object.hasOwn(flagToDimension, key) && !Object.hasOwn(optionalFlagToDimension, key)
+        && !["id", "categories", "format"].includes(key)) fail(`Unknown option --${key}`);
     const value = argv[index + 1];
     if (!value || value.startsWith("--")) fail(`Missing value for --${key}`);
     options[key] = value;
@@ -55,29 +59,24 @@ function parseArguments(argv) {
 
 function buildProfile(options) {
   const profile = {};
-  for (const [flag, dimension] of Object.entries(flagToDimension)) {
-    const value = options[flag];
-    if (!value) fail(`Missing required profile flag --${flag}`);
+  // A single rule lookup returns its conditions, including any the user hasn't specified.
+  const filters = { ...flagToDimension, ...optionalFlagToDimension };
+  for (const [flag, dimension] of Object.entries(filters)) {
+    const value = options[flag] ?? (!options.id && flag === "source-format" ? "latex" : undefined);
+    if (!value) {
+      if (!options.id && Object.hasOwn(flagToDimension, flag)) fail(`Missing required profile flag --${flag}`);
+      continue;
+    }
     const allowed = manifest.dimensions[dimension];
-    if (!allowed.includes(value)) {
-      fail(`Invalid --${flag} value '${value}'; expected ${allowed.join(" or ")}`);
-    }
+    if (!allowed.includes(value)) fail(`Invalid --${flag} value '${value}'; expected ${allowed.join(" or ")}`);
     profile[dimension] = value;
-  }
-  for (const [flag, config] of Object.entries(optionalFlagToDimension)) {
-    const value = options[flag] ?? config.defaultValue;
-    const allowed = manifest.dimensions[config.dimension];
-    if (!allowed.includes(value)) {
-      fail(`Invalid --${flag} value '${value}'; expected ${allowed.join(" or ")}`);
-    }
-    profile[config.dimension] = value;
   }
   return profile;
 }
 
 function applies(rule, profile) {
   return Object.entries(rule.appliesTo ?? {}).every(([dimension, allowed]) =>
-    allowed.includes(profile[dimension]),
+    profile[dimension] === undefined || allowed.includes(profile[dimension]),
   );
 }
 
@@ -114,17 +113,14 @@ function formatImplementationLine(rule, sourceFormat) {
   return `  - ThuThesis: ${rule.thuthesis.status}`;
 }
 
-function renderMarkdown(profile, requirements) {
+function renderMarkdown(profile, requirements, sources) {
   const lines = [
     "# 清华研究生学位论文格式清单",
     "",
-    `- degree: ${profile.degree}`,
-    `- degree-type: ${profile.degreeType}`,
-    `- language: ${profile.language}`,
-    `- output: ${profile.output}`,
-    `- secrecy: ${profile.secrecy}`,
-    `- source-format: ${profile.sourceFormat}`,
-    `- baseline: ThuThesis ${manifest.baseline.thuthesisVersion}; guide ${manifest.baseline.graduateGuideVersion} + ${manifest.baseline.deltaVersion} delta`,
+    ...Object.entries({ ...flagToDimension, ...optionalFlagToDimension })
+      .filter(([, dimension]) => profile[dimension])
+      .map(([flag, dimension]) => `- ${flag}: ${profile[dimension]}`),
+    `- 指南 ${manifest.baseline.graduateGuideVersion}，模板 ThuThesis ${manifest.baseline.thuthesisVersion}（含 ${manifest.baseline.deltaVersion} 授权页变更说明）`,
     "",
   ];
   const categoryTitles = new Map(manifest.categories.map((item) => [item.id, item.title]));
@@ -134,10 +130,15 @@ function renderMarkdown(profile, requirements) {
       activeCategory = rule.category;
       lines.push(`## ${categoryTitles.get(activeCategory)}`, "");
     }
+    const source = sources.find(entry => entry.id === rule.source.id);
+    const conditions = Object.entries(rule.appliesTo)
+      .filter(([key]) => !profile[key])
+      .map(([key, values]) => `${key}=${values.join("|")}`);
     lines.push(
       `- [ ] **${rule.id}** (${rule.severity}) ${rule.requirement}`,
-      `  - 来源: ${rule.source.id} ${rule.source.locator}`,
-      formatImplementationLine(rule, profile.sourceFormat),
+      ...(conditions.length ? [`  - 适用条件: ${conditions.join(", ")}`] : []),
+      `  - 来源: ${source.title} (${source.id}) ${rule.source.locator}`,
+      ...(profile.sourceFormat ? [formatImplementationLine(rule, profile.sourceFormat)] : []),
       `  - 验证: ${rule.verification.join("；")}`,
     );
   }
@@ -150,15 +151,18 @@ if (!(["markdown", "json"].includes(options.format))) {
 }
 const profile = buildProfile(options);
 const requirements = selectRequirements(profile, options);
+const used = new Set(requirements.map(rule => rule.source.id));
+const sources = manifest.sources.filter(source => used.has(source.id));
 const payload = {
   schemaVersion: manifest.schemaVersion,
   baseline: manifest.baseline,
   profile,
+  sources,
   requirements,
 };
 
 if (options.format === "json") {
   process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
 } else {
-  process.stdout.write(renderMarkdown(profile, requirements));
+  process.stdout.write(renderMarkdown(profile, requirements, sources));
 }

@@ -6,7 +6,7 @@
     "graduateGuideVersion": "2025-03",
     "deltaVersion": "2026-05",
     "thuthesisVersion": "7.7.1",
-    "note": "通用细则来自 2025-03 指南；2026-05 授权页变化由 ThuThesis v7.7.1 更新日志与实现补足。每次任务仍须检查院系和研究生院当前来源。"
+    "note": "通用细则来自 2025-03 指南；2026-05 授权页变化由 ThuThesis v7.7.1 更新日志与实现补足。正式审查时核对当前院系和研究生院文件。"
   },
   "parameters": {
     "docx": {
@@ -196,6 +196,7 @@
     "language": ["chinese", "english"],
     "output": ["print", "electronic"],
     "secrecy": ["public", "secret"],
+    "citationStyle": ["numeric", "author-year"],
     "sourceFormat": ["latex", "docx", "pdf"]
   },
   "sources": [
@@ -204,33 +205,45 @@
       "title": "当前院系、学位项目或学位评定分委员会要求",
       "version": "task-specific",
       "url": null,
-      "authority": 1
+      "authority": 1,
+      "kind": "institution"
     },
     {
       "id": "graduate-guide-2025-03",
       "title": "清华大学研究生学位论文写作指南",
       "version": "2025-03",
       "url": "https://www.dhs.tsinghua.edu.cn/wp-content/uploads/2023/12/2025032107444819.pdf",
-      "authority": 2
+      "authority": 2,
+      "kind": "institution"
     },
     {
       "id": "graduate-guide-2026-05-delta",
-      "title": "2026 年 5 月研究生论文写作指南变更（授权页措辞）",
+      "title": "ThuThesis v7.7.1 记录的授权页变更（间接依据）",
       "version": "2026-05",
-      "url": "https://github.com/tuna/thuthesis/blob/master/CHANGELOG.md",
-      "authority": 2
+      "url": "https://github.com/tuna/thuthesis/blob/v7.7.1/CHANGELOG.md",
+      "authority": 4,
+      "kind": "template"
     },
     {
       "id": "thuthesis-7.7.1",
       "title": "ThuThesis 使用说明与发布实现",
       "version": "7.7.1",
       "url": "https://github.com/tuna/thuthesis/releases/tag/v7.7.1",
-      "authority": 4
+      "authority": 4,
+      "kind": "template"
+    },
+    {
+      "id": "skill-workflow",
+      "title": "本工具的检查与交付流程",
+      "kind": "workflow",
+      "version": "1",
+      "url": null,
+      "authority": null
     }
   ],
   "categories": [
     {"id": "source-and-scope", "title": "来源与适用范围"},
-    {"id": "profile", "title": "论文画像"},
+    {"id": "profile", "title": "论文信息"},
     {"id": "structure", "title": "组成与顺序"},
     {"id": "binding-and-print", "title": "装订与印刷"},
     {"id": "cover-chinese", "title": "中文封面"},
@@ -272,30 +285,30 @@
     "pageRoles": [
       {"id": "chinese-cover", "selection": "中文封面页", "checks": ["题名换行与居中", "学位和导师信息字距", "封面边距"]},
       {"id": "english-cover", "selection": "英文封面页", "checks": ["Arial 题名与大小写", "中英文信息对应", "封面边距"]},
-      {"id": "authorization", "selection": "授权说明或真实扫描替换页", "checks": ["2026-05 措辞", "签名真实性与裁切", "无篇眉页码"]},
+      {"id": "authorization", "selection": "授权说明或真实扫描替换页", "checks": ["2026-05 措辞", "签名区域是否完整、有无裁切", "无篇眉页码"]},
       {"id": "chinese-abstract", "selection": "中文摘要页", "checks": ["一页限制", "标题与正文层级", "关键词分隔", "罗马页码起点"]},
       {"id": "table-of-contents", "selection": "目录第一页及任一跨行标题页", "checks": ["层级缩进", "悬挂对齐", "页码与点线", "字体混排"]},
-      {"id": "body-opening", "selection": "正文第 1 章第一页", "checks": ["右页起始", "阿拉伯页码重置", "章标题间距", "篇眉"]},
-      {"id": "figure-table-equation", "selection": "同时含图、表或公式的高复杂度页面", "checks": ["题注位置和间距", "编号连接符", "图中文字清晰度", "公式编号右对齐"]},
+      {"id": "body-opening", "selection": "正文第 1 章第一页", "checks": ["打印版右页起始", "阿拉伯页码重置", "章标题间距", "篇眉"]},
+      {"id": "figure-table-equation", "selection": "含复杂图表或公式的页面", "checks": ["题注位置和间距", "编号连接符", "图中文字清晰度", "公式编号右对齐"]},
       {"id": "references", "selection": "参考文献首尾页及一条跨行文献", "checks": ["字号和 16 磅行距", "悬挂缩进", "序号或著者年组织", "断页"]},
-      {"id": "statement", "selection": "声明页或真实扫描替换页", "checks": ["公开或涉密措辞", "页眉页码模式", "签名真实性", "页面裁切"]},
+      {"id": "statement", "selection": "声明页或真实扫描替换页", "checks": ["公开或涉密措辞", "页眉页码模式", "签名区域是否完整", "页面裁切"]},
       {"id": "final-material", "selection": "个人简历、评语、决议或最后一项适用材料的末页", "checks": ["顺序与完整性", "最后页溢出", "连续页码", "无意外空页"]}
     ]
   },
   "requirements": [
     {"id":"source.precedence","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"院系、项目或分委员会的当前专门要求优先于学校通用规则；学校指南文字优先于附件和模板实现。","source":{"id":"graduate-guide-2025-03","locator":"前言；附录 A/B 说明"},"thuthesis":{"status":"department"},"verification":["记录院系来源与日期","列出所有覆盖项"]},
-    {"id":"source.version-lock","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"每次任务锁定指南版本、模板或工具版本（如 ThuThesis 发布版或 Word 模板附件）、获取日期与输入 SHA-256；离线包不得称为最新版。","source":{"id":"thuthesis-7.7.1","locator":"README 下载与注意事项"},"thuthesis":{"status":"manual-review"},"verification":["保存来源记录","核对发布版本与输入哈希"]},
-    {"id":"source.conflict-report","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"高低优先级来源冲突时执行高优先级规则，并在交付报告中逐项说明差异与影响。","source":{"id":"graduate-guide-2025-03","locator":"前言；附录说明"},"thuthesis":{"status":"manual-review"},"verification":["生成冲突清单","确认无静默覆盖"]},
-    {"id":"source.no-certification","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"Agent 检查只能报告已验证、有条件通过或未验证，不得宣称学校、院系或导师正式认证。","source":{"id":"department-current","locator":"任务授权与审查边界"},"thuthesis":{"status":"manual-review"},"verification":["审查最终措辞"]},
+    {"id":"source.version-lock","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"完整审查记录所用指南和模板版本、获取日期与输入文件哈希。离线检查说明依据的版本。","source":{"id":"skill-workflow","locator":"来源记录"},"thuthesis":{"status":"manual-review"},"verification":["保存来源记录","核对发布版本与输入哈希"]},
+    {"id":"source.conflict-report","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"按来源优先级处理冲突，说明影响本稿的差异。","source":{"id":"skill-workflow","locator":"来源冲突"},"thuthesis":{"status":"manual-review"},"verification":["生成冲突清单","确认无静默覆盖"]},
+    {"id":"source.no-certification","category":"source-and-scope","severity":"required","appliesTo":{},"requirement":"分别报告符合、不符合、未验证和不适用的项目。不得承诺提交通过或代表学校、院系、导师认证。","source":{"id":"skill-workflow","locator":"任务授权与审查边界"},"thuthesis":{"status":"manual-review"},"verification":["审查最终措辞"]},
 
     {"id":"profile.degree","category":"profile","severity":"required","appliesTo":{},"requirement":"明确硕士或博士；LaTeX 映射到 documentclass 的 degree=master 或 degree=doctor，Word/PDF 按对应学位封面、目录和授权要求核验。","source":{"id":"thuthesis-7.7.1","locator":"§4.2.1 学位"},"thuthesis":{"status":"configure","keys":["degree"]},"verification":["核对学位设置与封面内容"]},
-    {"id":"profile.degree-type","category":"profile","severity":"required","appliesTo":{},"requirement":"明确学术学位或专业学位；LaTeX 映射到 degree-type=academic 或 professional，Word/PDF 按对应封面颜色、学位名称与领域规范核验。","source":{"id":"thuthesis-7.7.1","locator":"§4.2.2 学位类型"},"thuthesis":{"status":"configure","keys":["degree-type"]},"verification":["核对学位类型设置、封面颜色与学位名称"]},
+    {"id":"profile.degree-type","category":"profile","severity":"required","appliesTo":{},"requirement":"区分学术学位与专业学位。核对学位名称和适用的专业领域，打印时另核封面颜色。","source":{"id":"thuthesis-7.7.1","locator":"§4.2.2 学位类型"},"thuthesis":{"status":"configure","keys":["degree-type"]},"verification":["核对学位类型设置、封面颜色与学位名称"]},
     {"id":"profile.language","category":"profile","severity":"required","appliesTo":{},"requirement":"明确论文主要语言；国际研究生以中文或英文撰写时仍必须有中文封面。","source":{"id":"graduate-guide-2025-03","locator":"§4.1 论文的语言及表述"},"thuthesis":{"status":"configure","keys":["language"]},"verification":["检查主语言设置","检查中文封面"]},
     {"id":"profile.output","category":"profile","severity":"required","appliesTo":{},"requirement":"明确打印版或电子提交版；两者空白页策略不同，不得混用。","source":{"id":"thuthesis-7.7.1","locator":"§4.3.1 输出格式"},"thuthesis":{"status":"configure","keys":["output"]},"verification":["检查 output 设置","核对空白页"]},
     {"id":"profile.secrecy","category":"profile","severity":"required","appliesTo":{},"requirement":"明确公开或涉密状态；涉密级别与年限必须来自用户和学校真实记录。","source":{"id":"thuthesis-7.7.1","locator":"§4.4.10 密级"},"thuthesis":{"status":"configure","keys":["secret-level","secret-year"]},"verification":["检查封面密级","检查声明措辞"]},
 
     {"id":"structure.canonical-order","category":"structure","severity":"required","appliesTo":{},"requirement":"按中文封面、英文封面、名单、授权、中文摘要、英文摘要、目录、图表清单、符号表、正文、参考文献、附录、致谢、声明、简历成果、评语、决议和其他材料的顺序组织。","source":{"id":"graduate-guide-2025-03","locator":"§2.1 学位论文组成部分及顺序"},"thuthesis":{"status":"author"},"verification":["对照源文件章节顺序（主 tex 或 .docx 大纲）","核对 PDF 书签顺序"]},
-    {"id":"structure.new-page","category":"structure","severity":"required","appliesTo":{},"requirement":"每个组成部分独立成一部分并从新页开始；正文各章另起页。","source":{"id":"graduate-guide-2025-03","locator":"§2.1；§2.3.9.1"},"thuthesis":{"status":"automatic"},"docx":{"status":"inspect"},"verification":["检查分页和书签","确认无手工空行模拟分页"]},
+    {"id":"structure.new-page","category":"structure","severity":"required","appliesTo":{},"requirement":"各组成部分及正文各章均另起一页。","source":{"id":"graduate-guide-2025-03","locator":"§2.1；§2.3.9.1"},"thuthesis":{"status":"automatic"},"docx":{"status":"inspect"},"verification":["检查分页和书签","确认无手工空行模拟分页"]},
     {"id":"structure.conditional-parts","category":"structure","severity":"conditional","appliesTo":{},"requirement":"图表清单、符号表、附录和其他材料仅在实际存在或院系要求时加入；不保留空章节。","source":{"id":"graduate-guide-2025-03","locator":"§2.1；§2.3.7-2.3.8；§2.3.11；§2.3.17"},"thuthesis":{"status":"author"},"verification":["检查条件性部分是否有真实内容"]},
     {"id":"structure.real-records","category":"structure","severity":"required","appliesTo":{},"requirement":"授权签名、评语、答辩决议和审批内容只能来自真实材料，不得由 Agent 生成或推断。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.13；§2.3.15-2.3.16"},"thuthesis":{"status":"manual-review"},"verification":["核对来源文件和内容一致性"]},
 
@@ -309,7 +322,7 @@
 
     {"id":"cover-cn.title-length","category":"cover-chinese","severity":"required","appliesTo":{},"requirement":"中文论文题目严格控制在 25 个汉字或字符以内。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 论文题目"},"thuthesis":{"status":"author","keys":["title"]},"verification":["按字符核对题名"]},
     {"id":"cover-cn.title-style","category":"cover-chinese","severity":"required","appliesTo":{},"requirement":"中文题名用一号中易黑体居中；一行放不下可分两行并用 1.25 倍行距，断行保持术语和词语完整。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 论文题目"},"thuthesis":{"status":"automatic"},"verification":["渲染中文封面","检查断行和字体"]},
-    {"id":"cover-cn.degree-category","category":"cover-chinese","severity":"required","appliesTo":{},"requirement":"题名下括号内准确填写学术学位所属学科门类或专业学位类别，使用三号宋体。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 申请学位类别"},"thuthesis":{"status":"configure","keys":["degree-category"]},"verification":["对照学科目录和画像"]},
+    {"id":"cover-cn.degree-category","category":"cover-chinese","severity":"required","appliesTo":{},"requirement":"题名下括号内准确填写学术学位所属学科门类或专业学位类别，使用三号宋体。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 申请学位类别"},"thuthesis":{"status":"configure","keys":["degree-category"]},"verification":["对照学科目录和论文信息"]},
     {"id":"cover-cn.department-discipline","category":"cover-chinese","severity":"required","appliesTo":{},"requirement":"培养单位写院系全名且不加“清华大学”；学术学位按授权情况填写一级或二级学科正式名称。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 作者及指导教师信息"},"thuthesis":{"status":"configure","keys":["department","discipline"]},"verification":["对照院系与学科目录"]},
     {"id":"cover-cn.professional-field","category":"cover-chinese","severity":"conditional","appliesTo":{"degreeType":["professional"]},"requirement":"仅设置专业领域的专业学位填写相应领域；2019 级及以前工程硕士按要求填写工程领域，其他类别不虚构。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 专业或工程领域"},"thuthesis":{"status":"configure","keys":["professional-field","engineering-field"]},"verification":["向院系确认适用性"]},
     {"id":"cover-cn.advisors","category":"cover-chinese","severity":"required","appliesTo":{},"requirement":"指导教师以学籍管理系统记录为准，姓名后列专业技术职务；经批准备案的副导师或联合导师最多各按真实情况列一名。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1 指导教师"},"thuthesis":{"status":"configure","keys":["supervisor","associate-supervisor","co-supervisor"]},"verification":["核对学籍记录","检查西文逗号分隔姓名与职称"]},
@@ -325,7 +338,7 @@
     {"id":"committee.subheads-table","category":"committee","severity":"required","appliesTo":{},"requirement":"各名单小标题用黑体四号居中、固定 20 磅、段前 24 磅段后 6 磅；表格内容小四宋体居中。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.3"},"thuthesis":{"status":"automatic"},"verification":["视觉检查小标题和表格"]},
     {"id":"committee.anonymous-page-limit","category":"committee","severity":"conditional","appliesTo":{},"requirement":"全隐名评阅写“无（全隐名评阅）”；原则上一页内，名单过长才拆为两页并同步修改标题。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.3"},"thuthesis":{"status":"author"},"verification":["核对评阅方式","检查页数和标题"]},
 
-    {"id":"authorization.current-text","category":"authorization","severity":"required","appliesTo":{},"requirement":"使用与 2026 年 5 月指南一致的博士、硕士统一授权页措辞，不手抄旧版本。","source":{"id":"graduate-guide-2026-05-delta","locator":"v7.7.1 Added；#1064"},"thuthesis":{"status":"automatic","commands":["copyrightpage"]},"verification":["确认模板版本为 7.7.1 或更新","抽查授权页文本"]},
+    {"id":"authorization.current-text","category":"authorization","severity":"required","appliesTo":{},"requirement":"按当前适用的研究生院或院系原文核对授权页。ThuThesis v7.7.1 记录了 2026 年 5 月的统一措辞变更，只有模板时注明原文待核。","source":{"id":"graduate-guide-2026-05-delta","locator":"v7.7.1 Added；#1064"},"thuthesis":{"status":"automatic","commands":["copyrightpage"]},"verification":["对照适用的正式文本","单独注明仅有模板间接证据的情况"]},
     {"id":"authorization.single-use","category":"authorization","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"授权页命令只调用一次；真实签名扫描页只能由用户提供并通过 file 参数替换。","source":{"id":"thuthesis-7.7.1","locator":"§4.5.2 授权说明"},"thuthesis":{"status":"configure","commands":["copyrightpage"]},"verification":["搜索重复命令","核对扫描来源"]},
     {"id":"authorization.no-header-page","category":"authorization","severity":"required","appliesTo":{},"requirement":"授权页属于前四个单面部分，不加篇眉和页码；扫描替换页保持 A4、方向和裁切一致。","source":{"id":"graduate-guide-2025-03","locator":"§2.2；§2.4.1"},"thuthesis":{"status":"automatic"},"docx":{"status":"inspect"},"verification":["渲染授权页","检查页眉页脚和裁切"]},
 
@@ -380,9 +393,9 @@
     {"id":"references-layout.page-break","category":"references-layout","severity":"recommended","appliesTo":{},"requirement":"尽量让同一条文献完整处于同一页；被迫分页时优先用合理留白或轻微局部调整，不能破坏全局版式。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.10"},"thuthesis":{"status":"manual-review"},"verification":["检查文献首尾页断行"]},
 
     {"id":"citations.one-system","category":"references-citations","severity":"required","appliesTo":{},"requirement":"顺序编码制与著者-出版年制二选一，并在正文标注和文献表组织中全文一致。","source":{"id":"graduate-guide-2025-03","locator":"§3.4-3.5"},"thuthesis":{"status":"configure"},"verification":["检查引用命令与文献样式"]},
-    {"id":"citations.numeric","category":"references-citations","severity":"required","appliesTo":{},"requirement":"顺序编码制按首次出现顺序连续编号并置于方括号；同处多篇用逗号，连续序号用短横线。","source":{"id":"graduate-guide-2025-03","locator":"§3.4.1"},"thuthesis":{"status":"automatic","keys":["cite-style"]},"verification":["抽查多篇和连续引用"]},
-    {"id":"citations.numeric-pages","category":"references-citations","severity":"required","appliesTo":{},"requirement":"重复引用同一文献沿用首次序号，引文页码标在方括号序号之外。","source":{"id":"graduate-guide-2025-03","locator":"§3.4.1"},"thuthesis":{"status":"author"},"verification":["抽查带页码重复引用"]},
-    {"id":"citations.author-year","category":"references-citations","severity":"required","appliesTo":{},"requirement":"著者-出版年标注由著者姓氏和年份组成；多著者西文用首著者加 et al.，中文用首著者加空格和“等”；同年多篇用 a、b、c 区分。","source":{"id":"graduate-guide-2025-03","locator":"§3.4.2"},"thuthesis":{"status":"automatic"},"verification":["抽查多著者和同年文献"]},
+    {"id":"citations.numeric","category":"references-citations","severity":"conditional","appliesTo":{"citationStyle":["numeric"]},"requirement":"顺序编码制按首次出现顺序连续编号并置于方括号；同处多篇用逗号，连续序号用短横线。","source":{"id":"graduate-guide-2025-03","locator":"§3.4.1"},"thuthesis":{"status":"automatic","keys":["cite-style"]},"verification":["抽查多篇和连续引用"]},
+    {"id":"citations.numeric-pages","category":"references-citations","severity":"conditional","appliesTo":{"citationStyle":["numeric"]},"requirement":"重复引用同一文献沿用首次序号，引文页码标在方括号序号之外。","source":{"id":"graduate-guide-2025-03","locator":"§3.4.1"},"thuthesis":{"status":"author"},"verification":["抽查带页码重复引用"]},
+    {"id":"citations.author-year","category":"references-citations","severity":"conditional","appliesTo":{"citationStyle":["author-year"]},"requirement":"著者-出版年标注由著者姓氏和年份组成；多著者西文用首著者加 et al.，中文用首著者加空格和“等”；同年多篇用 a、b、c 区分。","source":{"id":"graduate-guide-2025-03","locator":"§3.4.2"},"thuthesis":{"status":"automatic"},"verification":["抽查多著者和同年文献"]},
     {"id":"citations.list-order","category":"references-citations","severity":"required","appliesTo":{},"requirement":"顺序编码制文献表按正文序号；著者-出版年制先按文种集中，再按著者字顺和出版年排列，并与正文一一对应。","source":{"id":"graduate-guide-2025-03","locator":"§3.5"},"thuthesis":{"status":"configure"},"verification":["检查排序和孤立条目"]},
     {"id":"citations.thuthesis-styles","category":"references-citations","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"BibTeX 顺序制使用 thuthesis-numeric，著者年制使用 thuthesis-author-year；BibLaTeX 使用同名 style，且不得与 natbib 混用。","source":{"id":"thuthesis-7.7.1","locator":"§4.7.1 参考文献"},"thuthesis":{"status":"configure","keys":["bibliography backend","bibliography style"]},"verification":["检查导言区宏包和构建日志"]},
 
@@ -420,7 +433,7 @@
 
     {"id":"figures.numbering","category":"figures","severity":"required","appliesTo":{},"requirement":"图按章用两段阿拉伯数字编号，章号与顺序号之间统一使用半角横线或小数点。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图、表和表达式"},"thuthesis":{"status":"configure","keys":["figure-number-separator"]},"verification":["抽查全篇图号和连接符"]},
     {"id":"figures.caption","category":"figures","severity":"required","appliesTo":{},"requirement":"图序和图题置于图下方，11pt 居中，中文宋体、西文数字 Times New Roman，段前 6 磅段后 12 磅、单倍，图序题名间空一汉字符。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图"},"thuthesis":{"status":"automatic","commands":["caption"]},"verification":["渲染图页测量题注"]},
-    {"id":"figures.labels","category":"figures","severity":"required","appliesTo":{},"requirement":"图内标注宜 9–10.5pt 且全文一致；坐标轴题名、词组和描述性文字用中文，术语、符号、单位与正文一致。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图"},"thuthesis":{"status":"author"},"verification":["放大检查图内文字和术语"]},
+    {"id":"figures.labels","category":"figures","severity":"recommended","appliesTo":{},"requirement":"图内标注宜 9–10.5pt 且全文一致；坐标轴题名、词组和描述性文字用中文，术语、符号、单位与正文一致。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图"},"thuthesis":{"status":"author"},"verification":["放大检查图内文字和术语"]},
     {"id":"figures.accessibility","category":"figures","severity":"recommended","appliesTo":{},"requirement":"不同序列优先用形状、线型或填充图案区分，避免仅依靠颜色。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图"},"thuthesis":{"status":"author"},"verification":["灰度或色觉安全检查"]},
     {"id":"figures.subfigures","category":"figures","severity":"required","appliesTo":{},"requirement":"分图以 (a)、(b)、(c) 编序并各有分图题；分图序号字号与放置方式全篇一致。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图"},"thuthesis":{"status":"author"},"verification":["检查所有组合图"]},
     {"id":"figures.placement-continuation","category":"figures","severity":"required","appliesTo":{},"requirement":"图紧随首次引用，尽量同页；过宽图逆时针旋转 90°，跨页图在续页注明“续图”及完整图题。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.19 图"},"thuthesis":{"status":"author"},"verification":["检查浮动位置、旋转和续图"]},
@@ -459,36 +472,36 @@
     {"id":"build.full-package","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"保留完整发布包的类、参考文献样式和所需资源；新项目从示例主文件与 data 结构开始。","source":{"id":"thuthesis-7.7.1","locator":"§4.1 示例文件"},"thuthesis":{"status":"author"},"verification":["检查关键发布文件和目录"]},
     {"id":"build.no-class-patch","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"格式调整优先通过 documentclass、thusetup 和内容命令完成；没有明确模板维护任务时不修改 thuthesis.cls 或参考文献样式。","source":{"id":"thuthesis-7.7.1","locator":"§4.2-4.7 公共配置接口"},"thuthesis":{"status":"configure"},"verification":["检查模板核心文件差异"]},
     {"id":"build.fontset","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"终版优先使用 fontset=windows 以匹配中易中文字体、Times New Roman 与 Arial；替代字库结果必须标为条件性验证。","source":{"id":"thuthesis-7.7.1","locator":"§4.2.4 字体配置"},"thuthesis":{"status":"configure","keys":["fontset","font","cjk-font"]},"verification":["检查字体日志和 pdffonts 输出"]},
-    {"id":"build.safe-execution","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"执行前审计 latexmkrc、Makefile 和 TeX 源；未审计项目默认禁用 shell escape，并在隔离目录构建。","source":{"id":"department-current","locator":"安全执行边界"},"thuthesis":{"status":"manual-review"},"verification":["记录审计结果和实际命令"]},
+    {"id":"build.safe-execution","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"执行前审计 latexmkrc、Makefile 和 TeX 源；未审计项目默认禁用 shell escape，并在隔离目录构建。","source":{"id":"skill-workflow","locator":"安全执行边界"},"thuthesis":{"status":"manual-review"},"verification":["记录审计结果和实际命令"]},
     {"id":"build.stable-runs","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"编译到目录、交叉引用、文献和附录引用稳定；不得交付含 undefined reference/citation 或重复标签的结果。","source":{"id":"thuthesis-7.7.1","locator":"§3.2 编译论文"},"thuthesis":{"status":"manual-review"},"verification":["检查最终日志","连续构建结果稳定"]},
     {"id":"build.one-bibliography-backend","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"BibTeX/natbib 与 BibLaTeX/biber 二选一；不得同时保留两套有效入口或混用不兼容宏包。","source":{"id":"thuthesis-7.7.1","locator":"§4.7.1"},"thuthesis":{"status":"configure"},"verification":["检查导言区和构建工具调用"]},
     {"id":"build.single-use-pages","category":"thuthesis-build","severity":"required","appliesTo":{"sourceFormat":["latex"]},"requirement":"copyrightpage 和 statement 等单次页面命令各只出现一次；扫描替换在同一调用的参数中完成。","source":{"id":"thuthesis-7.7.1","locator":"§4.5.2；§4.7.3"},"thuthesis":{"status":"configure"},"verification":["静态搜索命令次数"]},
 
-    {"id":"docx.safe-archive","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"处理前校验 .docx 为合法 ZIP/OOXML 包，拒绝含路径遍历、异常膨胀或未审计 VBA 宏（.docm / vbaProject.bin）的输入。","source":{"id":"department-current","locator":"安全输入边界"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"automatic"},"verification":["运行 scripts/docx-tool.py inspect 安全预检"]},
-    {"id":"docx.preserve-original","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"保留用户原始 .docx 只读基线，所有自动修复只写入独立副本路径，禁止原地覆盖。","source":{"id":"department-current","locator":"原件保留规则"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"automatic"},"verification":["对比输入输出路径与原文件 SHA-256"]},
-    {"id":"docx.official-template-priority","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"按院系要求 > 研究生院写作指南文字 > 官方 Word 模板附件的优先级核对样式与页面，不沿用往届个人魔改模板。","source":{"id":"graduate-guide-2025-03","locator":"前言；附录说明"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"manual-review"},"verification":["记录官方模板版本或说明差异"]},
+    {"id":"docx.safe-archive","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"处理 Word 前校验文件包。拒绝路径越界、异常膨胀、含宏或声明支持宏的输入。","source":{"id":"skill-workflow","locator":"安全输入边界"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"automatic"},"verification":["运行 scripts/docx-tool.py inspect 安全预检"]},
+    {"id":"docx.preserve-original","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"保留用户原始 .docx 只读基线，所有自动修复只写入独立副本路径，禁止原地覆盖。","source":{"id":"skill-workflow","locator":"原件保留规则"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"automatic"},"verification":["对比输入输出路径与原文件 SHA-256"]},
+    {"id":"docx.official-template-priority","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"核对样式和页面时，院系现行要求优先，其次是研究生院指南文字和官方模板。往届个人模板只作参考。","source":{"id":"graduate-guide-2025-03","locator":"前言；附录说明"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"manual-review"},"verification":["记录官方模板版本或说明差异"]},
     {"id":"docx.page-section-layout","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"通过节属性规范封面节与正文节的 A4 纸型、边距（正文四边 3.0cm、装订线 0）及页眉页脚距边界（2.2cm），并保留必要横向页面。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.1-2.3.2；§2.4.1"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"repair"},"verification":["运行 scripts/docx-tool.py inspect/repair 核对各节 sectPr"]},
-    {"id":"docx.core-styles","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"通过 word/styles.xml 统一 Normal、Heading1/2/3、Header、Footer 与 FootnoteText 的字体、字号、行距、缩进与段间距，并排查局部格式覆盖。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.9；§2.4.2"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"repair"},"verification":["检查 styles.xml 并抽查渲染页视觉一致性和局部覆盖"]},
-    {"id":"docx.fields-toc-update","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"目录、图表清单与交叉引用应使用 Word 自动域而非手工文本，并在 settings.xml 启用 w:updateFields 以便打开/导出时刷新。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.6-2.3.7"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"repair"},"verification":["检查 TOC 域与 w:updateFields 设置","核对导出 PDF 目录页码"]},
+    {"id":"docx.core-styles","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"核对已有的正文、标题、页眉、页脚和脚注样式。修改共享样式前确认影响范围，保留有意设置的局部格式。","source":{"id":"skill-workflow","locator":"样式检查与修复"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"repair"},"verification":["检查 styles.xml 并抽查渲染页视觉一致性和局部覆盖"]},
+    {"id":"docx.fields-toc-update","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"检查目录、图表清单和交叉引用是否使用自动域。打开时请求更新域后仍需核实页码。","source":{"id":"skill-workflow","locator":"目录和引用更新"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"repair"},"verification":["检查 TOC 域与 w:updateFields 设置","核对导出 PDF 目录页码"]},
     {"id":"docx.real-signatures-records","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"Word 中的授权页、声明页签字、导师评语与答辩决议须来自真实材料或真实扫描替换，不得由 Agent 伪造填写。","source":{"id":"graduate-guide-2025-03","locator":"§2.3.13；§2.3.15-2.3.16"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"manual-review"},"verification":["核对签字与审批材料来源"]},
-    {"id":"docx.pdf-export-fidelity","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"修复后的 .docx 须经 scripts/docx-to-pdf.mjs 或用户 Microsoft Word 导出 PDF 并走完整视觉 QA；非 Windows Word + 中易字体环境最高标为有条件通过。","source":{"id":"department-current","locator":"Word 导出与字体保真"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"inspect"},"verification":["记录 PDF 转换器、字体环境与渲染抽查页"]},
+    {"id":"docx.pdf-export-fidelity","category":"docx-authoring","severity":"conditional","appliesTo":{"sourceFormat":["docx"]},"requirement":"需要验证最终版面时，在目标 Word 和字体环境更新域并导出 PDF。其他环境的预览须说明差异，不能据此确认最终分页。","source":{"id":"skill-workflow","locator":"Word 导出与字体保真"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"inspect"},"verification":["记录 PDF 转换器、字体环境与渲染抽查页"]},
 
-    {"id":"pdf-audit.read-only-boundary","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"纯 PDF 审计模式严格保持只读，记录输入 PDF 的 SHA-256 与元信息，绝不直接编辑或重打包用户 PDF。","source":{"id":"department-current","locator":"PDF 审计只读边界"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["审计前后比对输入 PDF SHA-256"]},
-    {"id":"pdf-audit.machine-preflight","category":"pdf-audit","severity":"required","appliesTo":{},"requirement":"通过 scripts/audit-pdf.mjs 检查页面 A4 一致性、字体嵌入/替代、ToUnicode 状态、加密状态与 PDF 元数据。","source":{"id":"graduate-guide-2025-03","locator":"§2.2；§2.4.1"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["运行 scripts/audit-pdf.mjs --json 保存结果"]},
-    {"id":"pdf-audit.visual-sampling","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"通过 scripts/render-pdf.mjs 验证健康 renderer 后渲染并查看代表页，逐项对照写作指南核查版式与结构顺序。","source":{"id":"department-current","locator":"最终视觉验收"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["保存 renderer 状态与查看页码列表"]},
-    {"id":"pdf-audit.actionable-report","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"审计报告必须按页码和规则 ID 给出具体问题位置及可回到 LaTeX 或 Word 源文件执行的修复建议。","source":{"id":"department-current","locator":"返源修复报告规范"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["逐条检查缺陷均含页码、规则 ID 和返源建议"]},
-    {"id":"pdf-audit.verification-ceiling","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"缺少可编辑源文件时，源配置、模板版本与构建可复现性必须标记为未验证，整体结论最高为有条件通过。","source":{"id":"department-current","locator":"可复核交付要求"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["审查最终报告三分级结论措辞"]},
+    {"id":"pdf-audit.read-only-boundary","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"纯 PDF 审计模式严格保持只读，记录输入 PDF 的 SHA-256 与元信息，绝不直接编辑或重打包用户 PDF。","source":{"id":"skill-workflow","locator":"PDF 审计只读边界"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["审计前后比对输入 PDF SHA-256"]},
+    {"id":"pdf-audit.machine-preflight","category":"pdf-audit","severity":"required","appliesTo":{},"requirement":"完整检查时核对逐页尺寸、字体嵌入与替代、文字映射、加密及元数据。专项检查限于指定范围。","source":{"id":"skill-workflow","locator":"机器检查范围"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["运行 scripts/audit-pdf.mjs --json 保存结果"]},
+    {"id":"pdf-audit.visual-sampling","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"对可正常渲染的 PDF 抽查代表页和有疑点的页面，记录实际查看页码。","source":{"id":"skill-workflow","locator":"最终视觉验收"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["保存 renderer 状态与查看页码列表"]},
+    {"id":"pdf-audit.actionable-report","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"指出问题位置及源文件改法。无法定位到单页的发现注明范围，保留规则编号供复核。","source":{"id":"skill-workflow","locator":"问题定位和修改建议"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["核对位置、影响和改法"]},
+    {"id":"pdf-audit.verification-ceiling","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"仅有 PDF 时，标明源文件设置、模板版本与重新生成过程未验证。已有不符合项须明确指出。","source":{"id":"skill-workflow","locator":"可复核交付要求"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["核对实际覆盖范围和未验证事项"]},
 
     {"id":"pdf.a4-consistency","category":"pdf-submission","severity":"required","appliesTo":{},"requirement":"最终 PDF 除获批准的特殊页外均为 A4，页面方向、裁切框和尺寸一致。","source":{"id":"graduate-guide-2025-03","locator":"§2.2；§2.4.1"},"thuthesis":{"status":"manual-review"},"verification":["用 pdfinfo 或逐页对象检查页面尺寸"]},
     {"id":"pdf.fonts","category":"pdf-submission","severity":"required","appliesTo":{},"requirement":"最终 PDF 嵌入所需中文、西文和数学字体，无意外字体替代、缺字、乱码或不可读字形。","source":{"id":"thuthesis-7.7.1","locator":"§4.2.4 字体配置"},"thuthesis":{"status":"manual-review"},"verification":["运行 pdffonts","渲染检查代表页"]},
     {"id":"pdf.bookmarks-metadata","category":"pdf-submission","severity":"required","appliesTo":{},"requirement":"书签顺序与论文结构一致，标题、作者、主题、语言等 PDF 元数据正确且不泄露无关个人信息。","source":{"id":"thuthesis-7.7.1","locator":"模板 PDF 元数据与书签实现"},"thuthesis":{"status":"automatic"},"verification":["检查书签树和 pdfinfo"]},
-    {"id":"pdf.reproducible","category":"pdf-submission","severity":"required","appliesTo":{"sourceFormat":["latex","docx"]},"requirement":"最终 PDF 必须可由交付的完整源文档（LaTeX 源或 .docx 副本）、记录的模板/字体/转换环境和精确命令重新生成。","source":{"id":"department-current","locator":"可复核交付要求"},"thuthesis":{"status":"manual-review"},"verification":["在干净环境重建","记录构建/转换摘要"]},
-    {"id":"pdf.no-source-defects","category":"pdf-submission","severity":"required","appliesTo":{},"requirement":"不得直接编辑 PDF 掩盖源问题；关键溢出（overfull box / 文本框溢出）、低分辨率图片、失效链接、意外空页或扫描页错位必须回到源文档修复。","source":{"id":"thuthesis-7.7.1","locator":"§3.2 编译与示例工作流"},"thuthesis":{"status":"manual-review"},"verification":["检查构建/转换日志、链接和视觉缺陷"]},
+    {"id":"pdf.reproducible","category":"pdf-submission","severity":"required","appliesTo":{"sourceFormat":["latex","docx"]},"requirement":"交付可编辑源文件和终稿时，记录重新生成 PDF 所需的版本、字体环境和操作。","source":{"id":"skill-workflow","locator":"可复核交付要求"},"thuthesis":{"status":"manual-review"},"verification":["在干净环境重建","记录构建/转换摘要"]},
+    {"id":"pdf.no-source-defects","category":"pdf-submission","severity":"required","appliesTo":{},"requirement":"不得直接编辑 PDF 掩盖源问题；关键溢出（overfull box / 文本框溢出）、低分辨率图片、失效链接、意外空页或扫描页错位必须回到源文档修复。","source":{"id":"skill-workflow","locator":"保留原始 PDF"},"thuthesis":{"status":"manual-review"},"verification":["检查构建/转换日志、链接和视觉缺陷"]},
 
-    {"id":"visual.render","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"获取待审或最终生成的 PDF 后，先用真实非空页面确认 renderer 健康，再以至少 150dpi 将代表页渲染为 PNG 并实际查看；文本抽取、退出码或日志通过不能替代视觉检查。","source":{"id":"department-current","locator":"最终视觉验收"},"thuthesis":{"status":"manual-review"},"verification":["使用 scripts/render-pdf.mjs 保存 renderer 结果、渲染命令和已查看页码"]},
-    {"id":"visual.high-risk-pages","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"至少查看中文/英文封面、授权、中文摘要、目录、正文首章、复杂图表公式页、参考文献、声明和最后材料。","source":{"id":"graduate-guide-2025-03","locator":"§2.1-2.4 高风险结构"},"thuthesis":{"status":"manual-review"},"verification":["逐项标记 visualReview.pageRoles"]},
-    {"id":"visual.typography-layout","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"逐页检查字体、字号层级、行距、字距、边距、居中、长标题换行、悬挂缩进、篇眉页码和左右页位置。","source":{"id":"graduate-guide-2025-03","locator":"§2.3-2.4"},"thuthesis":{"status":"manual-review"},"verification":["记录缺陷及修复前后页图"]},
-    {"id":"visual.rendering-defects","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"健康 renderer 的输出不得存在裁切、重叠、黑块、乱码、缺字、溢出、孤行、意外空页或不可读图像；renderer 环境故障必须单独报告，不得归因于论文内容。","source":{"id":"department-current","locator":"最终视觉验收"},"thuthesis":{"status":"manual-review"},"verification":["检查 renderer 状态后放大查看代表页和高风险区域"]},
-    {"id":"visual.rebuild-after-fix","category":"visual-qa","severity":"required","appliesTo":{"sourceFormat":["latex","docx"]},"requirement":"任何视觉缺陷都回到源文档（LaTeX 或 .docx 副本）修复，完整重新生成 PDF 并复查受影响页及相邻页；最后一轮零可见缺陷才标为已验证。","source":{"id":"department-current","locator":"修复闭环"},"thuthesis":{"status":"manual-review"},"verification":["保存最终轮检查记录"]}
+    {"id":"visual.render","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"用有可见内容的页面检验渲染结果。以至少 150 dpi 渲染待查页并实际查看，记录看过的页码。","source":{"id":"skill-workflow","locator":"最终视觉验收"},"thuthesis":{"status":"manual-review"},"verification":["保留工具结果、渲染参数和查看页码"]},
+    {"id":"visual.high-risk-pages","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"完整审查尽量覆盖适用的封面、授权、摘要、目录、正文、复杂图表公式、文献、声明与末页。列出未覆盖的部分。","source":{"id":"skill-workflow","locator":"代表页抽查"},"thuthesis":{"status":"manual-review"},"verification":["逐项标记 visualReview.pageRoles"]},
+    {"id":"visual.typography-layout","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"在实际查看的页面核对字体层级、行距、边距、居中、换行、悬挂缩进、页眉页码和左右页位置。","source":{"id":"skill-workflow","locator":"抽查范围"},"thuthesis":{"status":"manual-review"},"verification":["记录缺陷及修复前后页图"]},
+    {"id":"visual.rendering-defects","category":"visual-qa","severity":"required","appliesTo":{},"requirement":"查看裁切、重叠、乱码、缺字、孤行、空白与扫描页清晰度。区分可见缺陷、正常留白和工具故障。","source":{"id":"skill-workflow","locator":"最终视觉验收"},"thuthesis":{"status":"manual-review"},"verification":["检查渲染状态和实际页面"]},
+    {"id":"visual.rebuild-after-fix","category":"visual-qa","severity":"conditional","appliesTo":{"sourceFormat":["latex","docx"]},"requirement":"获准修复时在源文件副本中修改，重新生成 PDF，复查改动页和相邻页。未复查的修改标明待验证。","source":{"id":"skill-workflow","locator":"修复闭环"},"thuthesis":{"status":"manual-review"},"verification":["核对重建版本及复查范围"]}
   ]
 }

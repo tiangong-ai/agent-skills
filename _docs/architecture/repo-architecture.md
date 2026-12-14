@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: c20e6f915774bbecc4948371a45c7487b74919e4
+lastReviewedCommit: 0865d435ed8f0600d0beb0954153ae26f97a461b
 ---
 
 # Skills Repository Architecture
@@ -174,7 +174,10 @@ unambiguous manuscript. Word inspection skips submission-specific findings
 when the mode is unknown. The PDF `--initial` pass checks metadata, sizes and
 fonts without extracting body text or rendering. Specific questions, scoped
 checks, copy repairs and full reviews follow their own workflows.
-`references/format-requirements.json` holds rule IDs and machine parameters.
+`references/format-requirements.json` distinguishes institutional rules,
+template guidance and internal checks. Department exceptions come from the
+current task. A single `requirements.mjs --id` query returns the rule and
+its conditions without assuming a degree, output mode or file format.
 `scripts/docx-tool.py` validates the package, plans explicit section edits
 and verifies a staged copy in the same output mode.
 `scripts/docx-to-pdf.mjs` checks its private snapshot with the
@@ -183,7 +186,8 @@ same helper before trying a converter.
 `scripts/render-pdf.mjs` and `scripts/audit-pdf.mjs` share the renderer
 probe in `scripts/pdf-renderer.mjs`. A zero exit with a Poppler font or
 language-pack error fails the probe. Blank detection requires a visible
-control page on the same renderer. Page-size coverage is independent of text
+control page on the same renderer. An inconclusive control and an existing
+output path have distinct failure statuses. Page-size coverage is independent of text
 sampling. `scripts/review-report.mjs` records scoped evidence and gaps without
 assigning a submission verdict. Real Adobe-GB1 and raster/blank PDF fixtures
 exercise these boundaries in the isolated container.

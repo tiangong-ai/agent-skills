@@ -188,10 +188,12 @@ function formatHuman(payload) {
       ...payload.outputs.map((output) => `Rendered: ${output}`),
     ].join("\n");
   }
-  const lines = [
-    "PDF rendering is inconclusive because no healthy pdftoppm candidate was found.",
-    "Treat this as a renderer environment error, not as missing thesis content.",
-  ];
+  const reason = {
+    renderer_probe_inconclusive: "Use a visibly nonblank page for --probe-page and retry.",
+    output_conflict: "Choose an empty output directory.",
+    renderer_environment_error: "No renderer completed the check. See diagnostics.",
+  };
+  const lines = [`PDF rendering incomplete. ${reason[payload.status]}`];
   for (const attempt of payload.attempts) {
     lines.push(`${attempt.candidate}: ${attempt.status}`);
     for (const diagnostic of attempt.diagnostics) lines.push(`  ${diagnostic}`);
@@ -270,12 +272,11 @@ function main() {
     return 0;
   }
 
-  const payload = {
-    attempts,
-    input,
-    schemaVersion: 1,
-    status: "renderer_environment_error",
-  };
+  // An empty probe cannot distinguish a white page from a renderer problem.
+  let status = "renderer_environment_error";
+  if (attempts.some(a => a.status === "output_conflict")) status = "output_conflict";
+  else if (attempts.some(a => a.status === "renderer_probe_inconclusive")) status = "renderer_probe_inconclusive";
+  const payload = { attempts, input, schemaVersion: 1, status };
   if (options.json) console.log(JSON.stringify(payload));
   else console.error(formatHuman(payload));
   return 3;
