@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
 ---
 
 # Skills Repository Architecture
@@ -169,17 +169,20 @@ its `sandboxed-ide.md` reference. It owns no duplicate research schema or
 control-plane behavior. Independent review remains a CLI-owned Codex/Claude
 route through either the native platform capsule or the signed sidecar bridge.
 
-`tsinghua-graduate-thesis/scripts/render-pdf.mjs` is the thesis visual-QA
-renderer boundary. It probes a known nonblank page from the actual PDF, rejects
-Poppler language-pack/font failures even when the child process exits zero, and
-may fall through to another explicit or discovered `pdftoppm` candidate. Its
-clean-container suite uses a privacy-safe embedded CID Type 0C Adobe-GB1 PDF and
-a real fault-injected Poppler library; it does not mock renderer stderr. Alongside
-it, `tsinghua-graduate-thesis/scripts/docx-tool.py` provides standard-library
-OOXML inspection and non-destructive copy repair for `.docx` theses (rejecting
-`.docm`/VBA macros and ZIP path traversal), `scripts/docx-to-pdf.mjs` wraps
-isolated headless `soffice` PDF conversion with fidelity caveats, and
-`scripts/audit-pdf.mjs` runs read-only `pdfinfo`/`pdffonts` preflight checks.
+`tsinghua-graduate-thesis` routes individual questions, scoped checks, copy
+repairs and full reviews separately. `references/format-requirements.json`
+holds rule IDs and machine parameters. `scripts/docx-tool.py` validates the
+package, plans explicit section edits and verifies a staged copy in the same
+output mode. `scripts/docx-to-pdf.mjs` checks its private snapshot with the
+same helper before trying a converter.
+
+`scripts/render-pdf.mjs` and `scripts/audit-pdf.mjs` share the renderer
+probe in `scripts/pdf-renderer.mjs`. A zero exit with a Poppler font or
+language-pack error fails the probe. Blank detection requires a visible
+control page on the same renderer. Page-size coverage is independent of text
+sampling. `scripts/review-report.mjs` records scoped evidence and gaps without
+assigning a submission verdict. Real Adobe-GB1 and raster/blank PDF fixtures
+exercise these boundaries in the isolated container.
 
 `web-resource-acquire` uses the Node HTTP(S) client for checked connections.
 Each redirect receives a fresh address check and custom headers stay on their

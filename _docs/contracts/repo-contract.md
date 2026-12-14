@@ -17,8 +17,8 @@ checkPaths:
   - Dockerfile.clean-test
   - scripts/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
 ---
 
 # Skills Repository Contract
@@ -113,7 +113,9 @@ assets, generated `agents/**` files, or marketplace metadata require review of:
   fixture must contain no user thesis data or restricted font binary. For Word
   (`.docx`) and PDF audit tooling (`docx-tool.py`, `docx-to-pdf.mjs`,
   `audit-pdf.mjs`), keep standard-library-only implementations, reject `.docm`/VBA
-  macros and unsafe ZIP paths, and preserve input files read-only.
+  macros and unsafe ZIP paths at every entry point, and preserve input files
+  read-only. Change page layouts only for confirmed section roles. Distinguish
+  missing text from confirmed blank pages and disclose incomplete coverage.
 - Regenerate or update agent config files when the skill workflow requires it.
 - Run Auto Research red/green cycles in separate clean runtime containers;
   valid Docker build layers may be reused iteratively, while PR and release

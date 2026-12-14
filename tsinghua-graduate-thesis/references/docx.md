@@ -23,20 +23,21 @@ python3 "$SKILL_DIR/scripts/docx-tool.py" inspect \
 
 ## 2. 在独立副本上安全修复
 
-确认需要自动修复后，输出到新副本路径（`docx-tool.py repair` 禁止与 `--input` 相同，且默认拒绝覆盖已有文件）：
+修复前结合节边界、正文内容、模板和用户说明核实用途。`preset` 只反映当前尺寸及边距。按节号从 1 开始指定已确认的中文封面、英文封面、正文节。下面示例仅适用于已确认的三节文档，打印版在检查和修复中均传 `--output-mode print`。
 
 ```bash
-python3 "$SKILL_DIR/scripts/docx-tool.py" repair \
-  --input /path/to/thesis.docx \
-  --output /path/to/work/thesis-repaired.docx \
-  --cover-cn-section 1 \
-  --cover-en-section 2 \
-  --json
+python3 "$SKILL_DIR/scripts/docx-tool.py" repair --input "$docx" \
+  --output-mode electronic --cover-cn-section 1 --cover-en-section 2 \
+  --content-sections 3 --dry-run --json
+# 核对 sectionPlan、changes、warnings 后，使用相同参数写入新路径
+python3 "$SKILL_DIR/scripts/docx-tool.py" repair --input "$docx" \
+  --output-mode electronic --cover-cn-section 1 --cover-en-section 2 \
+  --content-sections 3 --output "$copy" --json > "$work/repair.json"
 ```
 
-- `--cover-cn-section` / `--cover-en-section` 按 1-based 节号分别设为中文封面（上/下 6.0cm、左/右 4.0cm）和英文封面（上 5.5cm、下 5.0cm、左/右 3.6cm）。其余未排除节按 A4（保留已存在的 `landscape` 横向节方向）、四边 3.0cm、装订线 0、页眉页脚距边界 2.2cm 修复。
-- 若节划分尚未确定，可先省略封面参数或先用 `--no-fix-page-layout` 只修样式和域更新，核对节结构后再补齐。
-- 默认同时更新 `word/styles.xml` 中核心样式（字体、字号、对齐、行距、段间距与正文首行 2 字符缩进），并在 `word/settings.xml` 中启用 `w:updateFields=true`。
+- 未指定的节保留页面设置。只确认正文时只传 `--content-sections 3,5-7` 等明确节号。`all` 仅用于确认其余节均为正文时，已识别的封面仍受保护。封面与正文共用一个节时不要强套正文边距。
+- `--dry-run` 不写文件。写入前对临时副本按原定角色与打印用途复检。检查 `afterFindings` 和 `warnings`，不能把 `status: ok` 当成合规证明。
+- 默认统一已有核心段落样式，并启用已有设置中的域更新。样式会影响引用它的所有节。只修页面时传 `--no-fix-styles --no-enable-update-fields`，只修样式时传 `--no-fix-page-layout --no-enable-update-fields`。样式影响范围或院系规则有冲突时跳过该类自动修改。
 - 局部运行级覆盖（例如单段直接手改字体/字号）不会在段落内部强行剥离以免破坏有意强调；若存在大量局部覆盖，需在报告中列出并提示学生在 Word 中批量清除格式回到样式。
 - 若原 `.docx` 完全缺失页眉页脚或目录部件，除非用户明确要求代建，否则默认不要在副本中反复手写 `header*.xml`/`footer*.xml` 并多轮转换 PDF；优先完成已有节、样式与 `w:updateFields` 的副本修复，再在主报告中给出 Word 菜单插入步骤交由学生完成并按 `F9` 刷新。
 
@@ -50,7 +51,7 @@ python3 "$SKILL_DIR/scripts/docx-tool.py" repair \
 ## 4. 导出 PDF 与视觉 QA
 
 1. 优先由用户在 Windows Microsoft Word（含中易宋体/黑体/仿宋、Times New Roman、Arial）下打开修复后的 `.docx`，确认刷新域（`F9`）后导出 PDF。
-2. 若当前环境需要自动导出预览 PDF，使用转换封装脚本（独立临时用户配置，不修改输入 `.docx`）：
+2. 若当前环境需要自动导出预览 PDF，使用转换封装脚本（对临时副本重新执行相同的 Python 预检，拒绝时不调用转换器，独立临时用户配置）：
 
 ```bash
 node "$SKILL_DIR/scripts/docx-to-pdf.mjs" \
@@ -65,5 +66,5 @@ node "$SKILL_DIR/scripts/docx-to-pdf.mjs" \
 ## 5. 结论评级边界与表达
 
 - 只有经 Windows Microsoft Word + 目标字体环境刷新域并导出、且机器体检与健康 renderer 视觉抽查零缺陷时，方可视为完整条件达成。
-- 使用 LibreOffice (`soffice`) 或非 Windows 字体环境导出时，技术附录只能标为**“有条件通过”**，并提示学生在 Windows 电脑的 Word 中按 `F9` 刷新目录与核对分页后再导出最终 PDF。
+- 使用 LibreOffice (`soffice`) 或非 Windows 字体环境导出时，即使未发现缺陷，技术附录最高标为**“有条件通过”**，并提示学生在 Windows 电脑的 Word 中按 `F9` 刷新目录与核对分页后再导出最终 PDF。
 - 面向学生的交付结构、Word 菜单改法与术语白话转译按 [回复参考](response-template.md) 组织。

@@ -11,13 +11,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const MAX_BUFFER = 16 * 1024 * 1024;
 const FIDELITY_WARNING =
@@ -135,7 +136,7 @@ function converterVersion(candidate) {
   );
 }
 
-function runConvert(candidate, input, outputPath) {
+function runConvert(candidate, input, outputPath, overwrite) {
   const profileDir = mkdtempSync(join(tmpdir(), "tsinghua-soffice-profile-"));
   const outDir = mkdtempSync(join(tmpdir(), "tsinghua-soffice-out-"));
   try {
@@ -189,7 +190,18 @@ function runConvert(candidate, input, outputPath) {
     }
 
     mkdirSync(dirname(outputPath), { recursive: true });
-    copyFileSync(produced, outputPath);
+    if (overwrite) {
+      const staging = mkdtempSync(join(dirname(outputPath), ".thesis-preview-"));
+      try {
+        const verified = join(staging, "preview.pdf");
+        copyFileSync(produced, verified);
+        renameSync(verified, outputPath);
+      } finally {
+        rmSync(staging, { recursive: true, force: true });
+      }
+    } else {
+      copyFileSync(produced, outputPath, constants.COPYFILE_EXCL);
+    }
     return { status: "ok", exitCode: result.status, diagnostics: [] };
   } finally {
     rmSync(profileDir, { recursive: true, force: true });
@@ -245,13 +257,47 @@ function main() {
     return 2;
   }
 
-  const inputSha256 = sha256File(input);
+  if (extname(output).toLowerCase() !== ".pdf") {
+    console.error("output must have a .pdf extension");
+    return 2;
+  }
+  const scratch = mkdtempSync(join(tmpdir(), "tsinghua-docx-check-"));
+  try {
+    // Validate exactly the private snapshot passed to the converter. Preserve
+    // the original extension so .docm is rejected before converter discovery.
+    const snapshot = join(scratch, basename(input));
+    copyFileSync(input, snapshot, constants.COPYFILE_EXCL);
+    const tool = fileURLToPath(new URL("./docx-tool.py", import.meta.url));
+    const checked = spawnSync("python3", [tool, "inspect", "--input", snapshot, "--json"], {
+      encoding: "utf8", maxBuffer: MAX_BUFFER, timeout: 30000,
+    });
+    const report = checked.stdout ? JSON.parse(checked.stdout) : null;
+    if (checked.status !== 0 || report?.status !== "ok") {
+      const rejected = report?.status === "error";
+      const payload = {
+        status: rejected ? "input_rejected" : "preflight_environment_error",
+        input, error: report?.error ?? checked.error?.message ?? "DOCX validation failed", attempts: [],
+      };
+      console.log(options.json ? JSON.stringify(payload) : payload.error);
+      return rejected ? 2 : 3;
+    }
+    return convertChecked(options, input, output, snapshot, report.sha256);
+  } catch (error) {
+    const payload = { status: "conversion_error", input, error: error.message };
+    console.error(options.json ? JSON.stringify(payload) : payload.error);
+    return 3;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function convertChecked(options, input, output, snapshot, inputSha256) {
   const candidates = discoverCandidates(options.candidates);
   const attempts = [];
 
   for (const candidate of candidates) {
     const version = converterVersion(candidate);
-    const converted = runConvert(candidate, input, output);
+    const converted = runConvert(candidate, snapshot, output, options.overwrite);
     attempts.push({
       candidate,
       version,

@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
 ---
 
 # Tiangong AI Skills
@@ -120,6 +120,9 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
+  Ask a single formatting question or specify the scope of a file check. The
+  helpers use Node.js 24, Python 3.11+ for Word and Poppler for PDFs.
+  LibreOffice is optional for a local preview. Word repairs create a separate copy.
 - Install the Tiangong KB ingest workflow:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest

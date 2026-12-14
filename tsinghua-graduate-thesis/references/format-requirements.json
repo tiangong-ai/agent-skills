@@ -8,6 +8,188 @@
     "thuthesisVersion": "7.7.1",
     "note": "通用细则来自 2025-03 指南；2026-05 授权页变化由 ThuThesis v7.7.1 更新日志与实现补足。每次任务仍须检查院系和研究生院当前来源。"
   },
+  "parameters": {
+    "docx": {
+      "pageTwips": {
+        "width": 11906,
+        "height": 16838
+      },
+      "marginsTwips": {
+        "cover-chinese": {
+          "top": 3402,
+          "bottom": 3402,
+          "left": 2268,
+          "right": 2268,
+          "gutter": 0
+        },
+        "cover-english": {
+          "top": 3118,
+          "bottom": 2835,
+          "left": 2041,
+          "right": 2041,
+          "gutter": 0
+        },
+        "content-a4": {
+          "top": 1701,
+          "bottom": 1701,
+          "left": 1701,
+          "right": 1701,
+          "gutter": 0,
+          "header": 1247,
+          "footer": 1247
+        }
+      },
+      "styles": {
+        "Normal": {
+          "aliases": [
+            "normal",
+            "正文"
+          ],
+          "eastAsia": "SimSun",
+          "ascii": "Times New Roman",
+          "hAnsi": "Times New Roman",
+          "sz": 24,
+          "jc": "both",
+          "line": 400,
+          "lineRule": "exact",
+          "before": 0,
+          "after": 0,
+          "firstLineChars": 200
+        },
+        "Heading1": {
+          "aliases": [
+            "1",
+            "heading 1",
+            "heading1",
+            "标题 1",
+            "标题1"
+          ],
+          "eastAsia": "SimHei",
+          "ascii": "Arial",
+          "hAnsi": "Arial",
+          "sz": 32,
+          "jc": "center",
+          "line": 240,
+          "lineRule": "auto",
+          "before": 480,
+          "after": 360,
+          "firstLineChars": 0
+        },
+        "Heading2": {
+          "aliases": [
+            "2",
+            "heading 2",
+            "heading2",
+            "标题 2",
+            "标题2"
+          ],
+          "eastAsia": "SimHei",
+          "ascii": "Arial",
+          "hAnsi": "Arial",
+          "sz": 28,
+          "jc": "left",
+          "line": 400,
+          "lineRule": "exact",
+          "before": 480,
+          "after": 120,
+          "firstLineChars": 0
+        },
+        "Heading3": {
+          "aliases": [
+            "3",
+            "heading 3",
+            "heading3",
+            "标题 3",
+            "标题3"
+          ],
+          "eastAsia": "SimHei",
+          "ascii": "Arial",
+          "hAnsi": "Arial",
+          "sz": 26,
+          "jc": "left",
+          "line": 400,
+          "lineRule": "exact",
+          "before": 240,
+          "after": 120,
+          "firstLineChars": 0
+        },
+        "Heading4": {
+          "aliases": [
+            "4",
+            "heading 4",
+            "heading4",
+            "标题 4",
+            "标题4"
+          ],
+          "eastAsia": "SimHei",
+          "ascii": "Arial",
+          "hAnsi": "Arial",
+          "sz": 24,
+          "jc": "left",
+          "line": 400,
+          "lineRule": "exact",
+          "before": 240,
+          "after": 120,
+          "firstLineChars": 0,
+          "severity": "recommended"
+        },
+        "Header": {
+          "aliases": [
+            "header",
+            "页眉"
+          ],
+          "eastAsia": "SimSun",
+          "ascii": "Times New Roman",
+          "hAnsi": "Times New Roman",
+          "sz": 21,
+          "jc": "center",
+          "before": 0,
+          "after": 0
+        },
+        "Footer": {
+          "aliases": [
+            "footer",
+            "页脚"
+          ],
+          "eastAsia": "SimSun",
+          "requireEastAsia": false,
+          "ascii": "Times New Roman",
+          "hAnsi": "Times New Roman",
+          "sz": 21,
+          "jc": "center",
+          "before": 0,
+          "after": 0
+        },
+        "FootnoteText": {
+          "aliases": [
+            "footnote text",
+            "footnotetext",
+            "脚注文本"
+          ],
+          "eastAsia": "SimSun",
+          "ascii": "Times New Roman",
+          "hAnsi": "Times New Roman",
+          "sz": 18,
+          "jc": "both",
+          "line": 240,
+          "lineRule": "auto",
+          "before": 0,
+          "after": 0
+        }
+      },
+      "abstractChars": [
+        800,
+        1000
+      ]
+    },
+    "pdf": {
+      "sizePt": [
+        595.28,
+        841.89
+      ],
+      "tolerancePt": 3
+    }
+  },
   "dimensions": {
     "degree": ["master", "doctor"],
     "degreeType": ["academic", "professional"],
@@ -292,7 +474,7 @@
     {"id":"docx.pdf-export-fidelity","category":"docx-authoring","severity":"required","appliesTo":{"sourceFormat":["docx"]},"requirement":"修复后的 .docx 须经 scripts/docx-to-pdf.mjs 或用户 Microsoft Word 导出 PDF 并走完整视觉 QA；非 Windows Word + 中易字体环境最高标为有条件通过。","source":{"id":"department-current","locator":"Word 导出与字体保真"},"thuthesis":{"status":"not-applicable"},"docx":{"status":"inspect"},"verification":["记录 PDF 转换器、字体环境与渲染抽查页"]},
 
     {"id":"pdf-audit.read-only-boundary","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"纯 PDF 审计模式严格保持只读，记录输入 PDF 的 SHA-256 与元信息，绝不直接编辑或重打包用户 PDF。","source":{"id":"department-current","locator":"PDF 审计只读边界"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["审计前后比对输入 PDF SHA-256"]},
-    {"id":"pdf-audit.machine-preflight","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"通过 scripts/audit-pdf.mjs 检查页面 A4 一致性、字体嵌入/替代、ToUnicode 状态、加密状态与 PDF 元数据。","source":{"id":"graduate-guide-2025-03","locator":"§2.2；§2.4.1"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["运行 scripts/audit-pdf.mjs --json 保存结果"]},
+    {"id":"pdf-audit.machine-preflight","category":"pdf-audit","severity":"required","appliesTo":{},"requirement":"通过 scripts/audit-pdf.mjs 检查页面 A4 一致性、字体嵌入/替代、ToUnicode 状态、加密状态与 PDF 元数据。","source":{"id":"graduate-guide-2025-03","locator":"§2.2；§2.4.1"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"automatic"},"verification":["运行 scripts/audit-pdf.mjs --json 保存结果"]},
     {"id":"pdf-audit.visual-sampling","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"通过 scripts/render-pdf.mjs 验证健康 renderer 后渲染并查看代表页，逐项对照写作指南核查版式与结构顺序。","source":{"id":"department-current","locator":"最终视觉验收"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["保存 renderer 状态与查看页码列表"]},
     {"id":"pdf-audit.actionable-report","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"审计报告必须按页码和规则 ID 给出具体问题位置及可回到 LaTeX 或 Word 源文件执行的修复建议。","source":{"id":"department-current","locator":"返源修复报告规范"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["逐条检查缺陷均含页码、规则 ID 和返源建议"]},
     {"id":"pdf-audit.verification-ceiling","category":"pdf-audit","severity":"required","appliesTo":{"sourceFormat":["pdf"]},"requirement":"缺少可编辑源文件时，源配置、模板版本与构建可复现性必须标记为未验证，整体结论最高为有条件通过。","source":{"id":"department-current","locator":"可复核交付要求"},"thuthesis":{"status":"not-applicable"},"pdfAudit":{"status":"manual-review"},"verification":["审查最终报告三分级结论措辞"]},

@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
+import stat
+import tempfile
 import json
 import os
 import re
@@ -17,165 +20,18 @@ W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
-COMMON_NAMESPACES = {
-    "w": W_NS,
-    "r": R_NS,
-    "m": M_NS,
-    "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
-    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
-    "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
-    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
-    "o": "urn:schemas-microsoft-com:office:office",
-    "v": "urn:schemas-microsoft-com:vml",
-    "w10": "urn:schemas-microsoft-com:office:word",
-    "w14": "http://schemas.microsoft.com/office/word/2010/wordml",
-    "w15": "http://schemas.microsoft.com/office/word/2012/wordml",
-    "w16": "http://schemas.microsoft.com/office/word/2018/wordml",
-    "w16cid": "http://schemas.microsoft.com/office/word/2016/wordml/cid",
-    "wpc": "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
-    "wpi": "http://schemas.microsoft.com/office/word/2010/wordprocessingInk",
-    "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
-    "wpg": "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
-    "wne": "http://schemas.microsoft.com/office/word/2006/wordml",
-    "xml": "http://www.w3.org/XML/1998/namespace",
-}
-
 MAX_ZIP_ENTRIES = 10000
 MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 
-A4_WIDTH_TWIPS = 11906
-A4_HEIGHT_TWIPS = 16838
-
-# 1 inch = 1440 twips = 2.54 cm
+MANIFEST = json.loads((Path(__file__).resolve().parents[1] / "references" / "format-requirements.json").read_text(encoding="utf-8"))
+PARAMS = MANIFEST["parameters"]["docx"]
+A4_WIDTH_TWIPS = PARAMS["pageTwips"]["width"]
+A4_HEIGHT_TWIPS = PARAMS["pageTwips"]["height"]
 TWIPS_PER_CM = 1440.0 / 2.54
-
-PRESET_SPECS = {
-    "cover-chinese": {
-        "top": 3402,
-        "bottom": 3402,
-        "left": 2268,
-        "right": 2268,
-        "gutter": 0,
-    },
-    "cover-english": {
-        "top": 3118,
-        "bottom": 2835,
-        "left": 2041,
-        "right": 2041,
-        "gutter": 0,
-    },
-    "content-a4": {
-        "top": 1701,
-        "bottom": 1701,
-        "left": 1701,
-        "right": 1701,
-        "gutter": 0,
-        "header": 1247,
-        "footer": 1247,
-    },
-}
-
-STYLE_SPECS = {
-    "Normal": {
-        "aliases": {"normal", "正文"},
-        "eastAsia": "SimSun",
-        "ascii": "Times New Roman",
-        "hAnsi": "Times New Roman",
-        "sz": 24,  # 12pt (小四)
-        "jc": "both",
-        "line": 400,  # 20pt exact
-        "lineRule": "exact",
-        "before": 0,
-        "after": 0,
-        "firstLineChars": 200,
-    },
-    "Heading1": {
-        "aliases": {"heading1", "heading 1", "1", "标题 1", "标题1"},
-        "eastAsia": "SimHei",
-        "ascii": "Arial",
-        "hAnsi": "Arial",
-        "sz": 32,  # 16pt (三号)
-        "jc": "center",
-        "line": 240,  # single
-        "lineRule": "auto",
-        "before": 480,  # 24pt
-        "after": 360,  # 18pt
-        "firstLineChars": 0,
-    },
-    "Heading2": {
-        "aliases": {"heading2", "heading 2", "2", "标题 2", "标题2"},
-        "eastAsia": "SimHei",
-        "ascii": "Arial",
-        "hAnsi": "Arial",
-        "sz": 28,  # 14pt (四号)
-        "jc": "left",
-        "line": 400,  # 20pt exact
-        "lineRule": "exact",
-        "before": 480,  # 24pt
-        "after": 120,  # 6pt
-        "firstLineChars": 0,
-    },
-    "Heading3": {
-        "aliases": {"heading3", "heading 3", "3", "标题 3", "标题3"},
-        "eastAsia": "SimHei",
-        "ascii": "Arial",
-        "hAnsi": "Arial",
-        "sz": 26,  # 13pt
-        "jc": "left",
-        "line": 400,  # 20pt exact
-        "lineRule": "exact",
-        "before": 240,  # 12pt
-        "after": 120,  # 6pt
-        "firstLineChars": 0,
-    },
-    "Heading4": {
-        "aliases": {"heading4", "heading 4", "4", "标题 4", "标题4"},
-        "eastAsia": "SimHei",
-        "ascii": "Arial",
-        "hAnsi": "Arial",
-        "sz": 24,  # 12pt (小四)
-        "jc": "left",
-        "line": 400,  # 20pt exact
-        "lineRule": "exact",
-        "before": 240,  # 12pt
-        "after": 120,  # 6pt
-        "firstLineChars": 0,
-        "severity": "recommended",
-    },
-    "Header": {
-        "aliases": {"header", "页眉"},
-        "eastAsia": "SimSun",
-        "ascii": "Times New Roman",
-        "hAnsi": "Times New Roman",
-        "sz": 21,  # 10.5pt (五号)
-        "jc": "center",
-        "before": 0,
-        "after": 0,
-    },
-    "Footer": {
-        "aliases": {"footer", "页脚"},
-        "eastAsia": "SimSun",
-        "requireEastAsia": False,
-        "ascii": "Times New Roman",
-        "hAnsi": "Times New Roman",
-        "sz": 21,  # 10.5pt (五号)
-        "jc": "center",
-        "before": 0,
-        "after": 0,
-    },
-    "FootnoteText": {
-        "aliases": {"footnotetext", "footnote text", "脚注文本"},
-        "eastAsia": "SimSun",
-        "ascii": "Times New Roman",
-        "hAnsi": "Times New Roman",
-        "sz": 18,  # 9pt (小五)
-        "jc": "both",
-        "line": 240,  # single
-        "lineRule": "auto",
-        "before": 0,
-        "after": 0,
-    },
-}
+PRESET_SPECS = PARAMS["marginsTwips"]
+STYLE_SPECS = PARAMS["styles"]
+for spec in STYLE_SPECS.values():
+    spec["aliases"] = set(spec["aliases"])
 
 FONT_EQUIVALENTS = {
     "SimSun": {"simsun", "宋体", "nsimsun", "新宋体"},
@@ -243,18 +99,47 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def register_xml_namespaces(raw_xml: bytes) -> None:
-    for prefix, uri in COMMON_NAMESPACES.items():
-        if prefix != "xml":
+def serialize_part(original: bytes, root: ET.Element) -> bytes:
+    # ElementTree only emits namespaces used by tag/attribute names. Word MC
+    # lists (Ignorable, Requires, etc.) also reference prefixes in values.
+    prefixes = {}
+    for _, (prefix, uri) in ET.iterparse(io.BytesIO(original), events=("start-ns",)):
+        if not prefix or prefix == "xml":
+            continue
+        if prefixes.setdefault(prefix, uri) != uri:
+            raise DocxToolError(f"Cannot safely rewrite locally rebound XML prefix {prefix!r}.")
+        if not re.fullmatch(r"ns\d+", prefix):
             ET.register_namespace(prefix, uri)
-    try:
-        text = raw_xml.decode("utf-8", errors="ignore")
-        for match in re.finditer(r'xmlns:([A-Za-z0-9_.-]+)="([^"]+)"', text[:4096]):
-            prefix, uri = match.groups()
-            if prefix != "xml":
-                ET.register_namespace(prefix, uri)
-    except Exception:
-        pass
+    encoded = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    emitted = dict(item for _, item in ET.iterparse(io.BytesIO(encoded), events=("start-ns",)))
+    for prefix, uri in prefixes.items():
+        if prefix not in emitted:
+            root.set(f"xmlns:{prefix}", uri)
+        elif emitted[prefix] != uri:
+            raise DocxToolError(f"XML prefix conflict for {prefix!r}.")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def validate_package_parts(zf: zipfile.ZipFile, names: set[str]) -> None:
+    if not {"[Content_Types].xml", "_rels/.rels", "word/document.xml"} <= names:
+        raise DocxToolError("Required OOXML package parts are missing.")
+    types = ET.fromstring(zf.read("[Content_Types].xml"))
+    main_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    if not any(el.get("PartName") == "/word/document.xml" and el.get("ContentType") == main_type for el in types):
+        raise DocxToolError("Expected a standard, macro-free Word document content type.")
+    if any(re.search(r"macroenabled|vba", el.get("ContentType", ""), re.I) for el in types):
+        raise DocxToolError("Macro content type rejected.")
+    for name in names:
+        if name.lower().endswith(".rels"):
+            rels = ET.fromstring(zf.read(name))
+            if any("vba" in el.get("Type", "").lower() for el in rels):
+                raise DocxToolError("VBA relationship rejected.")
+            if name == "_rels/.rels" and not any(
+                el.get("Type", "").endswith("/officeDocument")
+                and el.get("Target", "").lstrip("/") == "word/document.xml"
+                and el.get("TargetMode") != "External" for el in rels
+            ):
+                raise DocxToolError("Missing main Word document relationship.")
 
 
 def validate_zip_archive(path: Path) -> zipfile.ZipFile:
@@ -263,6 +148,8 @@ def validate_zip_archive(path: Path) -> zipfile.ZipFile:
     if path.suffix.lower() == ".docm":
         raise DocxToolError("Macro-enabled .docm documents are rejected by security policy.", 2)
 
+    if path.suffix.lower() != ".docx":
+        raise DocxToolError("Expected a .docx input.")
     try:
         zf = zipfile.ZipFile(path, "r")
     except zipfile.BadZipFile as exc:
@@ -279,6 +166,9 @@ def validate_zip_archive(path: Path) -> zipfile.ZipFile:
         name = info.filename
         if (
             not name
+            or name in names
+            or stat.S_ISLNK(info.external_attr >> 16)
+            or info.flag_bits & 1
             or name.startswith("/")
             or "\\" in name
             or re.match(r"^[A-Za-z]:", name)
@@ -299,6 +189,11 @@ def validate_zip_archive(path: Path) -> zipfile.ZipFile:
         zf.close()
         raise DocxToolError("Archive contains embedded VBA macros (vbaProject.bin) and was rejected.", 2)
 
+    try:
+        validate_package_parts(zf, names)
+    except Exception:
+        zf.close()
+        raise
     return zf
 
 
@@ -310,33 +205,11 @@ def classify_section(sec: dict) -> str:
     if not sec["isA4"]:
         return "non-compliant"
     m = sec["marginsCm"]
-    if sec["orientation"] == "portrait":
-        if (
-            approx_cm(m["top"], 6.0)
-            and approx_cm(m["bottom"], 6.0)
-            and approx_cm(m["left"], 4.0)
-            and approx_cm(m["right"], 4.0)
-            and approx_cm(m["gutter"] or 0.0, 0.0)
-        ):
-            return "cover-chinese"
-        if (
-            approx_cm(m["top"], 5.5)
-            and approx_cm(m["bottom"], 5.0)
-            and approx_cm(m["left"], 3.6)
-            and approx_cm(m["right"], 3.6)
-            and approx_cm(m["gutter"] or 0.0, 0.0)
-        ):
-            return "cover-english"
-    if (
-        approx_cm(m["top"], 3.0)
-        and approx_cm(m["bottom"], 3.0)
-        and approx_cm(m["left"], 3.0)
-        and approx_cm(m["right"], 3.0)
-        and approx_cm(m["gutter"] or 0.0, 0.0)
-        and approx_cm(m["header"], 2.2)
-        and approx_cm(m["footer"], 2.2)
-    ):
-        return "content-a4"
+    for name, spec in PRESET_SPECS.items():
+        if name != "content-a4" and sec["orientation"] != "portrait":
+            continue
+        if all(approx_cm(m[k], twips_to_cm(value)) for k, value in spec.items()):
+            return name
     return "non-compliant"
 
 
@@ -359,9 +232,9 @@ def parse_section(sect_pr: ET.Element, index: int) -> dict:
     w_cm = twips_to_cm(w_twips)
     h_cm = twips_to_cm(h_twips)
     if orient == "landscape":
-        is_a4 = approx_cm(w_cm, 29.7, 0.2) and approx_cm(h_cm, 21.0, 0.2)
+        is_a4 = approx_cm(w_cm, twips_to_cm(A4_HEIGHT_TWIPS), 0.2) and approx_cm(h_cm, twips_to_cm(A4_WIDTH_TWIPS), 0.2)
     else:
-        is_a4 = approx_cm(w_cm, 21.0, 0.2) and approx_cm(h_cm, 29.7, 0.2)
+        is_a4 = approx_cm(w_cm, twips_to_cm(A4_WIDTH_TWIPS), 0.2) and approx_cm(h_cm, twips_to_cm(A4_HEIGHT_TWIPS), 0.2)
 
     margins = {
         "top": twips_to_cm(to_int(w_attr(pg_mar, "top"))),
@@ -434,6 +307,8 @@ def parse_styles(styles_root: ET.Element | None) -> dict[str, dict]:
         return {}
     found: dict[str, dict] = {}
     for style_el in styles_root.findall(w_tag("style")):
+        if w_attr(style_el, "type") != "paragraph":
+            continue
         style_id = w_attr(style_el, "styleId")
         name_el = style_el.find(w_tag("name"))
         style_name = w_attr(name_el, "val")
@@ -653,7 +528,7 @@ def evaluate_findings(
                     "repairable": False,
                 })
         else:
-            if not (approx_cm(m["header"], 2.2) and approx_cm(m["footer"], 2.2)):
+            if not all(approx_cm(m[k], twips_to_cm(PRESET_SPECS["content-a4"][k])) for k in ("header", "footer")):
                 findings.append({
                     "ruleId": "page.header-footer-distance",
                     "severity": "required",
@@ -752,7 +627,7 @@ def evaluate_findings(
                     para_issues.append(f"after={actual['afterPt']}pt (expected {expected_after}pt)")
             if key == "Normal":
                 has_two_chars = (
-                    actual["firstLineChars"] == 200
+                    actual["firstLineChars"] == spec["firstLineChars"]
                     or (actual["firstLine"] is not None and 420 <= actual["firstLine"] <= 560)
                 )
                 if not has_two_chars:
@@ -777,12 +652,13 @@ def evaluate_findings(
 
     cn_abs = structure["chineseAbstract"]
     if cn_abs["found"]:
-        if cn_abs["charCount"] > 1000 or cn_abs["charCount"] < 800:
+        minimum, maximum = PARAMS["abstractChars"]
+        if not minimum <= cn_abs["charCount"] <= maximum:
             findings.append({
                 "ruleId": "abstract-cn.length",
                 "severity": "required",
                 "location": "chinese-abstract",
-                "message": f"Chinese abstract has {cn_abs['charCount']} non-space chars (expected 800-1000).",
+                "message": f"Chinese abstract has {cn_abs['charCount']} non-space chars (expected {minimum}-{maximum}).",
                 "repairable": False,
             })
         if cn_abs["hasGraphicsOrTables"]:
@@ -820,6 +696,8 @@ def inspect_docx(path: Path, output_mode: str = "electronic") -> dict:
         names = set(zf.namelist())
         doc_bytes = zf.read("word/document.xml")
         doc_root = ET.fromstring(doc_bytes)
+        if doc_root.tag != w_tag("document") or doc_root.find(w_tag("body")) is None:
+            raise DocxToolError("Unsupported or incomplete Word document XML.")
 
         styles_root = ET.fromstring(zf.read("word/styles.xml")) if "word/styles.xml" in names else None
         settings_root = ET.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
@@ -859,7 +737,9 @@ def inspect_docx(path: Path, output_mode: str = "electronic") -> dict:
 
 
 def parse_section_spec(spec: str | None, total: int, excluded: set[int]) -> set[int]:
-    if not spec or spec.strip().lower() == "all":
+    if not spec:
+        return set()
+    if spec.strip().lower() == "all":
         return {i for i in range(1, total + 1) if i not in excluded}
     selected: set[int] = set()
     for token in spec.split(","):
@@ -877,7 +757,9 @@ def parse_section_spec(spec: str | None, total: int, excluded: set[int]) -> set[
             if idx < 1 or idx > total:
                 raise DocxToolError(f"Invalid section index {idx} for {total} section(s).", 2)
             selected.add(idx)
-    return selected - excluded
+    if not selected or selected & excluded:
+        raise DocxToolError("Select distinct content and cover sections.")
+    return selected
 
 
 def ensure_child(parent: ET.Element, tag_name: str, insert_first: bool = False) -> ET.Element:
@@ -913,6 +795,8 @@ def apply_style_spec(style_el: ET.Element, key: str) -> None:
     spec = STYLE_SPECS[key]
     r_pr = ensure_child(style_el, "rPr")
     r_fonts = ensure_child(r_pr, "rFonts", insert_first=True)
+    for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme"):
+        r_fonts.attrib.pop(w_tag(attr), None)
     r_fonts.set(w_tag("eastAsia"), spec["eastAsia"])
     r_fonts.set(w_tag("ascii"), spec["ascii"])
     r_fonts.set(w_tag("hAnsi"), spec["hAnsi"])
@@ -949,10 +833,15 @@ def apply_style_spec(style_el: ET.Element, key: str) -> None:
 
 def repair_docx(args: argparse.Namespace) -> dict:
     input_path = Path(args.input)
-    output_path = Path(args.output)
-    if input_path.resolve() == output_path.resolve():
+    if not args.dry_run and not args.output:
+        raise DocxToolError("--output is required unless using --dry-run.")
+    output_path = Path(args.output) if args.output else None
+    if output_path and output_path.suffix.lower() != ".docx":
+        raise DocxToolError("Expected a .docx output path.")
+    if output_path and (input_path.resolve() == output_path.resolve()
+                        or (output_path.exists() and input_path.samefile(output_path))):
         raise DocxToolError("Refusing to overwrite input .docx in place; specify a separate --output path.", 2)
-    if output_path.exists() and not args.overwrite:
+    if output_path and output_path.exists() and not args.overwrite:
         raise DocxToolError(f"Output file already exists: {output_path} (pass --overwrite to replace).", 2)
 
     changes: list[str] = []
@@ -964,39 +853,41 @@ def repair_docx(args: argparse.Namespace) -> dict:
 
     input_sha = sha256_file(input_path)
 
-    # 1. Fix page/section layout in word/document.xml
-    if args.fix_page_layout:
-        doc_bytes = raw_parts["word/document.xml"]
-        register_xml_namespaces(doc_bytes)
-        doc_root = ET.fromstring(doc_bytes)
-        section_pairs = collect_sections(doc_root)
-        total_sections = len(section_pairs)
-        excluded: set[int] = set()
+    doc_bytes = raw_parts["word/document.xml"]
+    doc_root = ET.fromstring(doc_bytes)
+    if doc_root.tag != w_tag("document") or doc_root.find(w_tag("body")) is None:
+        raise DocxToolError("Unsupported or incomplete Word document XML.")
+    section_pairs = collect_sections(doc_root)
+    covers = {}
+    for index, role in ((args.cover_cn_section, "cover-chinese"), (args.cover_en_section, "cover-english")):
+        if index is None:
+            continue
+        if index in covers or not 1 <= index <= len(section_pairs):
+            raise DocxToolError("Cover sections must be distinct and in range.")
+        covers[index] = role
+    contents = parse_section_spec(args.content_sections, len(section_pairs), set(covers))
+    if not args.fix_page_layout and (covers or contents):
+        raise DocxToolError("Section selection conflicts with --no-fix-page-layout.")
 
-        if args.cover_cn_section is not None:
-            if args.cover_cn_section < 1 or args.cover_cn_section > total_sections:
-                raise DocxToolError(f"--cover-cn-section {args.cover_cn_section} out of range (1..{total_sections}).", 2)
-            excluded.add(args.cover_cn_section)
-        if args.cover_en_section is not None:
-            if args.cover_en_section < 1 or args.cover_en_section > total_sections:
-                raise DocxToolError(f"--cover-en-section {args.cover_en_section} out of range (1..{total_sections}).", 2)
-            excluded.add(args.cover_en_section)
-
-        content_sections = parse_section_spec(args.content_sections, total_sections, excluded)
-        for sect_pr, sec_info in section_pairs:
-            idx = sec_info["index"]
-            if idx == args.cover_cn_section:
-                apply_section_preset(sect_pr, "cover-chinese", "portrait")
-                changes.append(f"section {idx}: applied cover-chinese A4 margins (6.0/6.0/4.0/4.0cm)")
-            elif idx == args.cover_en_section:
-                apply_section_preset(sect_pr, "cover-english", "portrait")
-                changes.append(f"section {idx}: applied cover-english A4 margins (5.5/5.0/3.6/3.6cm)")
-            elif idx in content_sections:
-                apply_section_preset(sect_pr, "content-a4", sec_info["orientation"])
-                changes.append(
-                    f"section {idx}: applied content-a4 ({sec_info['orientation']}) 3.0cm margins & 2.2cm header/footer"
-                )
-        updated_parts["word/document.xml"] = ET.tostring(doc_root, encoding="utf-8", xml_declaration=True)
+    # Plan against the original document. Margins alone never grant permission
+    # to turn an unclassified section into body text.
+    plan = []
+    for element, section in section_pairs:
+        index, before = section["index"], section["preset"]
+        action = covers.get(index, "preserve")
+        if index in contents:
+            if before.startswith("cover-"):
+                warnings.append(f"section {index}: preserved existing {before} layout.")
+            else:
+                action = "content-a4"
+        if action == "preserve" and before == "non-compliant":
+            warnings.append(f"section {index}: unconfirmed layout left unchanged; specify section role.")
+        plan.append({"index": index, "before": before, "action": action})
+        if action != "preserve" and action != before:
+            apply_section_preset(element, action, section["orientation"])
+            changes.append(f"section {index}: applied {action}")
+    if changes:
+        updated_parts["word/document.xml"] = serialize_part(doc_bytes, doc_root)
 
     # 2. Fix core styles in word/styles.xml
     if args.fix_styles:
@@ -1004,19 +895,24 @@ def repair_docx(args: argparse.Namespace) -> dict:
             warnings.append("word/styles.xml is missing; skipped style repair.")
         else:
             styles_bytes = raw_parts["word/styles.xml"]
-            register_xml_namespaces(styles_bytes)
             styles_root = ET.fromstring(styles_bytes)
             patched_keys: set[str] = set()
+            styles_changed = False
             for style_el in styles_root.findall(w_tag("style")):
                 style_id = w_attr(style_el, "styleId")
                 name_el = style_el.find(w_tag("name"))
                 style_name = w_attr(name_el, "val")
                 key = match_core_style_key(style_id, style_name)
-                if key and key not in patched_keys:
+                if key and key not in patched_keys and w_attr(style_el, "type") == "paragraph":
+                    original_style = ET.tostring(style_el)
                     apply_style_spec(style_el, key)
                     patched_keys.add(key)
+                    if original_style == ET.tostring(style_el):
+                        continue
+                    styles_changed = True
                     changes.append(f"styles.xml:{key}: updated fonts, size, alignment, and spacing")
-            updated_parts["word/styles.xml"] = ET.tostring(styles_root, encoding="utf-8", xml_declaration=True)
+            if styles_changed:
+                updated_parts["word/styles.xml"] = serialize_part(styles_bytes, styles_root)
 
     # 3. Enable updateFields in word/settings.xml
     if args.enable_update_fields:
@@ -1024,28 +920,48 @@ def repair_docx(args: argparse.Namespace) -> dict:
             warnings.append("word/settings.xml is missing; skipped updateFields repair.")
         else:
             settings_bytes = raw_parts["word/settings.xml"]
-            register_xml_namespaces(settings_bytes)
             settings_root = ET.fromstring(settings_bytes)
-            uf = ensure_child(settings_root, "updateFields")
-            uf.set(w_tag("val"), "true")
-            changes.append("settings.xml: set w:updateFields w:val='true'")
-            updated_parts["word/settings.xml"] = ET.tostring(settings_root, encoding="utf-8", xml_declaration=True)
+            if not parse_settings(settings_root)["updateFields"]:
+                uf = ensure_child(settings_root, "updateFields")
+                uf.set(w_tag("val"), "true")
+                changes.append("settings.xml: set w:updateFields w:val='true'")
+                updated_parts["word/settings.xml"] = serialize_part(settings_bytes, settings_root)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as out_zf:
-        for name, data in raw_parts.items():
-            out_zf.writestr(name, updated_parts.get(name, data))
-
-    after_report = inspect_docx(output_path)
-    return {
+    result = {
         "schemaVersion": 1,
-        "status": "ok",
+        "status": "planned" if args.dry_run else "ok",
         "input": str(input_path.resolve()),
         "inputSha256": input_sha,
-        "output": str(output_path.resolve()),
-        "outputSha256": after_report["sha256"],
+        "sectionPlan": plan,
         "changes": changes,
         "warnings": warnings,
+        "outputMode": args.output_mode,
+    }
+    if args.dry_run:
+        return result
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_path.parent) as scratch:
+        staged = Path(scratch) / "verified.docx"
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as out_zf:
+            for name, data in raw_parts.items():
+                out_zf.writestr(name, updated_parts.get(name, data))
+        after_report = inspect_docx(staged, args.output_mode)
+        for item, (_, old), actual in zip(plan, section_pairs, after_report["sections"], strict=True):
+            if item["action"] == "preserve":
+                valid = actual == old
+            else:
+                valid = actual["preset"] == item["action"]
+            if not valid:
+                raise DocxToolError(f"Section {item['index']} failed post-repair verification.")
+        if args.overwrite:
+            os.replace(staged, output_path)
+        else:
+            os.link(staged, output_path)
+    return {
+        **result,
+        "output": str(output_path.resolve()),
+        "outputSha256": after_report["sha256"],
         "afterFindings": after_report["findings"],
         "manualReviewReminders": [
             "Open the repaired .docx in Word or convert with scripts/docx-to-pdf.mjs to verify refreshed TOC/field page numbers.",
@@ -1094,7 +1010,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_repair = subparsers.add_parser("repair", help="Repair page layout, core styles, and updateFields into a copy")
     p_repair.add_argument("--input", required=True, help="Input .docx path (left untouched)")
-    p_repair.add_argument("--output", required=True, help="Output .docx copy path")
+    p_repair.add_argument("--dry-run", action="store_true", help="Print planned changes without writing a file")
+    p_repair.add_argument("--output-mode", choices=["electronic", "print"], default="electronic")
+    p_repair.add_argument("--output", help="Output .docx copy path")
     p_repair.add_argument("--cover-cn-section", type=int, default=None, help="1-based section index for Chinese cover")
     p_repair.add_argument("--cover-en-section", type=int, default=None, help="1-based section index for English cover")
     p_repair.add_argument("--content-sections", default=None, help="1-based content section spec (e.g. '3-5' or 'all')")
@@ -1116,14 +1034,14 @@ def main() -> int:
             return 0
         if args.command == "repair":
             report = repair_docx(args)
-            print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_repair_human(report))
+            print(json.dumps(report, ensure_ascii=False, indent=2) if args.json or args.dry_run else format_repair_human(report))
             return 0
-    except DocxToolError as exc:
+    except (DocxToolError, OSError, ValueError, ET.ParseError, zipfile.BadZipFile, NotImplementedError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"schemaVersion": 1, "status": "error", "error": str(exc)}, ensure_ascii=False))
         else:
             print(f"Error: {exc}", file=sys.stderr)
-        return exc.code
+        return exc.code if isinstance(exc, DocxToolError) else 2
     return 2
 
 

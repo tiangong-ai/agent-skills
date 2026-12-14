@@ -14,6 +14,8 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { buildTestDocx } from "./docx-fixture.mjs";
+
 const testDir = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(testDir, "..", "..");
 const auditScript = join(skillRoot, "scripts", "audit-pdf.mjs");
@@ -91,6 +93,7 @@ test("audit-pdf detects blank pages and representative page roles via pdftotext"
     pages[8] = "摘 要\n论文的摘要是对论文研究内容和成果的高度概括。";
     pages[10] = "目 录\n摘要......I\n第 1 章 绪论......1\n参考文献......12\n声明......15";
     pages[16] = "第 1 章 绪论\n研究生学位论文撰写正文开始。";
+    pages[18] = "第 1 章 绪论\n这是单独留在一页的最后一行正文。\n3";
     pages[20] = "第 2 章 图表示例\n如图 2.1 与表 2.1 所示，公式 (2.1) 如下：";
     pages[25] = "参考文献\n[1] 张昆, 冯立群. 研究[J].";
     pages[30] = "声 明\n本人郑重声明：所呈交的学位论文……";
@@ -157,7 +160,12 @@ cat "${textFile}"
     assert.equal(payload.status, "ok");
     assert.equal(payload.pageMap.checked, true);
     assert.equal(payload.pageMap.textLayerReliable, true);
-    assert.deepEqual(payload.pageMap.blankPages, [2]);
+    // The fake text dump has 34 pages but the underlying PDF has only one.
+    // No renderer can confirm that page 2 of this input is blank.
+    assert.deepEqual(payload.pageMap.blankPages, []);
+    assert.ok(payload.pageMap.unverifiedPages.includes(2));
+    assert.ok(payload.pageMap.additionalSamplePages.includes(19));
+    assert.ok(payload.pageMap.additionalSamplePages.length <= 4);
     assert.equal(payload.pageMap.detectedRoles["chinese-cover"], 1);
     assert.equal(payload.pageMap.detectedRoles["english-cover"], 3);
     assert.equal(payload.pageMap.detectedRoles.authorization, 7);
@@ -210,7 +218,7 @@ test("docx-to-pdf returns converter_environment_error when candidate fails", () 
   const outPdf = join(workDir, "thesis.pdf");
   const failingStub = join(workDir, "failing-soffice.sh");
   try {
-    writeFileSync(fakeDocx, "dummy-docx-bytes");
+    buildTestDocx(fakeDocx);
     writeFileSync(failingStub, "#!/bin/sh\necho 'soffice missing' >&2\nexit 1\n");
     chmodSync(failingStub, 0o755);
 
@@ -244,7 +252,7 @@ test("docx-to-pdf isolates UserInstallation, enforces overwrite protection, and 
   const outPdf = join(workDir, "thesis.pdf");
   const stubSoffice = join(workDir, "stub-soffice.sh");
   try {
-    writeFileSync(fakeDocx, "dummy-docx-bytes");
+    buildTestDocx(fakeDocx);
     writeFileSync(
       stubSoffice,
       `#!/bin/sh

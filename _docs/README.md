@@ -12,8 +12,8 @@ checkPaths:
   - .docpact/config.yaml
   - .github/workflows/docpact.yml
   - _docs/**
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
 ---
 
 # Skills Documentation

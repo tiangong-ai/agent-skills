@@ -11,13 +11,15 @@ import {
 } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
+import { discoverCandidates, probeRenderer } from "./pdf-renderer.mjs";
 
 const MAX_BUFFER = 16 * 1024 * 1024;
-const A4_WIDTH_PT = 595.28;
-const A4_HEIGHT_PT = 841.89;
-const PT_TOLERANCE = 3.0;
+const manifest = JSON.parse(readFileSync(new URL("../references/format-requirements.json", import.meta.url)));
+const { sizePt: [A4_WIDTH_PT, A4_HEIGHT_PT], tolerancePt: PT_TOLERANCE } = manifest.parameters.pdf;
+const MAX_PIXEL_PROBES = 12;
+const MAX_TEXT_PAGES = 500;
 
-const SUBSTITUTE_FONT_PATTERN = /\b(Fandol|Noto\s*(?:Serif|Sans)|Liberation|DejaVu|WenQuanYi|Songti\s*SC|Heiti\s*SC|FreeSerif|FreeSans)\b/i;
+const SUBSTITUTE_FONT_PATTERN = /^(?:[A-Z]{6}\+)?(?:Fandol|Noto|Liberation|DejaVu|WenQuanYi|Songti\s*SC|Heiti\s*SC|FreeSerif|FreeSans)/i;
 const PREFERRED_FONT_PATTERN = /(SimSun|SimHei|FangSong|KaiTi|Times\s*New\s*Roman|Arial|NSimSun)/i;
 
 const KNOWN_FONT_TYPES = [
@@ -36,6 +38,10 @@ function usage() {
   return `Usage: node scripts/audit-pdf.mjs --input <thesis.pdf> [options]
 
 Options:
+  --candidate <path>  Renderer for no-text checks (repeatable)
+  --output-mode <mode>  print or electronic, if known
+  --sizes-only        Check only page dimensions with pdfinfo
+  --fonts-only        Inspect fonts without page text or rendering
   --pdfinfo <path>    Explicit pdfinfo executable
   --pdffonts <path>   Explicit pdffonts executable
   --pdftotext <path>  Explicit pdftotext executable
@@ -55,17 +61,31 @@ function parseArgs(argv) {
     pdfinfo: null,
     pdffonts: null,
     pdftotext: null,
+    candidates: [],
+    outputMode: null,
+    fontsOnly: false,
+    sizesOnly: false,
     json: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help") return { help: true };
+    if (arg === "--sizes-only") {
+      options.sizesOnly = true;
+      continue;
+    }
+    if (arg === "--fonts-only") {
+      options.fontsOnly = true;
+      continue;
+    }
     if (arg === "--json") {
       options.json = true;
       continue;
     }
     if (
       arg === "--input" ||
+      arg === "--candidate" ||
+      arg === "--output-mode" ||
       arg === "--pdfinfo" ||
       arg === "--pdffonts" ||
       arg === "--pdftotext"
@@ -74,6 +94,11 @@ function parseArgs(argv) {
       if (!value || value.startsWith("--")) failUsage(`${arg} requires a value`);
       index += 1;
       if (arg === "--input") options.input = value;
+      if (arg === "--candidate") options.candidates.push(value);
+      if (arg === "--output-mode") {
+        if (!["print", "electronic"].includes(value)) failUsage("Invalid --output-mode");
+        options.outputMode = value;
+      }
       if (arg === "--pdfinfo") options.pdfinfo = value;
       if (arg === "--pdffonts") options.pdffonts = value;
       if (arg === "--pdftotext") options.pdftotext = value;
@@ -81,6 +106,7 @@ function parseArgs(argv) {
     }
     failUsage(`unknown option: ${arg}`);
   }
+  if (options.sizesOnly && options.fontsOnly) failUsage("Select only one scope");
   if (!options.input) failUsage("--input is required");
   return options;
 }
@@ -149,7 +175,7 @@ function parsePdfInfo(stdout) {
     producer: null,
   };
   let pages = null;
-  let encrypted = false;
+  let encrypted = null;
   let pdfVersion = null;
   let defaultPageSize = null;
   const perPageSizes = [];
@@ -168,7 +194,7 @@ function parsePdfInfo(stdout) {
     if (!kv) continue;
     const key = kv[1].trim();
     const val = kv[2].trim();
-    if (key === "Pages") pages = Number(val);
+    if (key === "Pages") pages = Number.isSafeInteger(Number(val)) && Number(val) > 0 ? Number(val) : null;
     else if (key === "Encrypted") encrypted = !val.toLowerCase().startsWith("no");
     else if (key === "PDF version") pdfVersion = val;
     else if (key === "Page size") defaultPageSize = parsePageSizeValue(val);
@@ -188,14 +214,12 @@ function parsePdfInfo(stdout) {
     raw: perPageSizes[0].raw,
   } : null);
 
-  const nonA4Pages = perPageSizes.filter((item) => !item.isA4);
   return {
     pages,
     encrypted,
     pdfVersion,
     pageSize,
-    perPageChecked: perPageSizes.length,
-    nonA4Pages,
+    perPageSizes,
     bookmarksChecked: false,
     metadata,
   };
@@ -227,13 +251,17 @@ function splitNameAndType(nameAndType) {
 function parsePdfFonts(stdout) {
   const lines = stdout.split(/\r?\n/);
   const separatorIdx = lines.findIndex((line) => /^-{3,}/.test(line.trim()));
-  if (separatorIdx === -1) return [];
+  if (separatorIdx === -1) return { fonts: [], parseComplete: false };
 
   const fonts = [];
+  let parseComplete = true;
   for (const line of lines.slice(separatorIdx + 1)) {
     if (!line.trim()) continue;
     const match = line.match(/^(.*?)\s+(\S+)\s+(yes|no)\s+(yes|no)\s+(yes|no)\s+(\d+\s+\d+)\s*$/);
-    if (!match) continue;
+    if (!match) {
+      parseComplete = false;
+      continue;
+    }
     const { name, type } = splitNameAndType(match[1]);
     fonts.push({
       name,
@@ -245,36 +273,93 @@ function parsePdfFonts(stdout) {
       objectId: match[6].replace(/\s+/g, " "),
     });
   }
-  return fonts;
+  return { fonts, parseComplete };
 }
 
-function analyzePageMap(pdftotextBin, input, totalPages, fonts) {
-  const emptyResult = {
-    checked: false,
-    textLayerReliable: false,
-    blankPages: [],
-    detectedRoles: {},
-    recommendedSamplePages: [],
-  };
-  if (!pdftotextBin || !totalPages || totalPages > 500) {
-    return emptyResult;
+function checkPageSizes(binary, input, base) {
+  const { perPageSizes, ...info } = base;
+  const sizes = new Map();
+  for (let first = 1; first <= base.pages; first += 500) {
+    const last = Math.min(first + 499, base.pages);
+    const res = spawnSync(binary, ["-f", String(first), "-l", String(last), input], {
+      encoding: "utf8", maxBuffer: MAX_BUFFER, timeout: 30000,
+    });
+    if (res.error || res.status !== 0) continue;
+    for (const row of parsePdfInfo(res.stdout).perPageSizes) {
+      if (row.page >= first && row.page <= last) sizes.set(row.page, row);
+    }
   }
+  const rows = [...sizes.values()];
+  return {
+    ...info,
+    perPageChecked: sizes.size,
+    sizesComplete: sizes.size > 0 && sizes.size === base.pages,
+    nonA4Pages: rows.filter(row => !row.isA4),
+    landscapePages: rows.filter(row => row.widthPt > row.heightPt).map(row => row.page),
+  };
+}
+
+// A page without text could be a scan. Only count zero-ink pages when the
+// same renderer also saw visible content in this exact document.
+function checkNoTextPages(input, pages, textPage, candidates) {
+  const uncertain = { blankPages: [], visibleNonTextPages: [], unverifiedPages: pages, probePage: null };
+  if (!pages.length) return { ...uncertain, probePage: textPage };
+  for (const renderer of discoverCandidates(candidates)) {
+    let probePage = null;
+    if (textPage) {
+      if (probeRenderer(renderer, input, textPage).status !== "ok") continue;
+      probePage = textPage;
+    }
+    const visibleNonTextPages = [];
+    const blankPages = [];
+    for (const page of pages.slice(0, MAX_PIXEL_PROBES)) {
+      const result = probeRenderer(renderer, input, page);
+      if (result.status === "ok") {
+        visibleNonTextPages.push(page);
+        probePage ??= page;
+      } else if (result.status === "renderer_probe_inconclusive" && result.probe.nonWhitePixels === 0) {
+        blankPages.push(page);
+      }
+    }
+    if (probePage) {
+      const classified = new Set([...visibleNonTextPages, ...blankPages]);
+      return { renderer, probePage, blankPages, visibleNonTextPages,
+        unverifiedPages: pages.filter(page => !classified.has(page)) };
+    }
+  }
+  return uncertain;
+}
+
+function unavailableMap(total, reason) {
+  return {
+    checked: false, reason, textLayerReliable: false, probePage: null, blankPages: [],
+    unverifiedPages: [], visibleNonTextPages: [], detectedRoles: {},
+    recommendedSamplePages: total > 1 ? [1, total] : total === 1 ? [1] : [],
+    additionalSamplePages: [], riskReasons: {},
+  };
+}
+
+function analyzePageMap(pdftotextBin, input, info, fonts, candidates) {
+  const totalPages = info.pages;
+  if (!pdftotextBin) return unavailableMap(totalPages, "pdftotext_unavailable");
+  if (!totalPages) return unavailableMap(totalPages, "page_count_unknown");
+  if (totalPages > MAX_TEXT_PAGES) return unavailableMap(totalPages, "text_page_budget");
 
   const textRes = spawnSync(pdftotextBin, [input, "-"], {
     encoding: "utf8",
     maxBuffer: MAX_BUFFER,
   });
   if (textRes.error || textRes.status !== 0 || typeof textRes.stdout !== "string") {
-    return emptyResult;
+    return unavailableMap(totalPages, "text_extraction_failed");
   }
 
   const rawPages = textRes.stdout.split("\f");
   if (rawPages.length > totalPages && rawPages[rawPages.length - 1] === "") {
     rawPages.pop();
   }
-  const pageCount = Math.min(rawPages.length, totalPages);
+  if (rawPages.length !== totalPages) return unavailableMap(totalPages, "text_page_count_mismatch");
   const pageEntries = [];
-  for (let idx = 0; idx < pageCount; idx += 1) {
+  for (let idx = 0; idx < totalPages; idx += 1) {
     const raw = rawPages[idx] ?? "";
     const trimmed = raw.trim();
     const lines = raw
@@ -283,7 +368,6 @@ function analyzePageMap(pdftotextBin, input, totalPages, fonts) {
       .filter(Boolean);
     pageEntries.push({
       page: idx + 1,
-      raw,
       trimmed,
       lines,
       head5: lines.slice(0, 5),
@@ -294,24 +378,12 @@ function analyzePageMap(pdftotextBin, input, totalPages, fonts) {
   const nonBlankEntries = pageEntries.filter((entry) => entry.trimmed.length > 0);
   const allMissingToUnicode =
     fonts.length > 0 && fonts.every((f) => !f.toUnicode);
-  if (
-    allMissingToUnicode ||
-    (nonBlankEntries.length === 0 && fonts.some((f) => !f.toUnicode))
-  ) {
-    const fallbackPages = totalPages === 1 ? [1] : [1, totalPages];
-    return {
-      checked: true,
-      textLayerReliable: false,
-      blankPages: [],
-      detectedRoles: {},
-      recommendedSamplePages: fallbackPages,
-    };
+  if (allMissingToUnicode && nonBlankEntries.length) {
+    return { ...unavailableMap(totalPages, "unreliable_text_mapping"), checked: true };
   }
-
-  const blankPages = pageEntries
-    .filter((entry) => entry.trimmed.length === 0)
-    .map((entry) => entry.page);
-  const blankSet = new Set(blankPages);
+  const noTextPages = pageEntries.filter(entry => !entry.trimmed).map(entry => entry.page);
+  const pixels = checkNoTextPages(input, noTextPages, nonBlankEntries[0]?.page ?? null, candidates);
+  const blankSet = new Set(pixels.blankPages);
 
   const isTocOrListPage = (entry) =>
     entry.head5.some((line) =>
@@ -322,7 +394,7 @@ function analyzePageMap(pdftotextBin, input, totalPages, fonts) {
   const chineseCoverEntry =
     nonBlankEntries.find((entry) =>
       /(?:清华大学|学位论文|培养单位)/.test(entry.trimmed),
-    ) ?? nonBlankEntries[0];
+    );
   if (chineseCoverEntry) {
     detectedRoles["chinese-cover"] = chineseCoverEntry.page;
   }
@@ -441,71 +513,81 @@ function analyzePageMap(pdftotextBin, input, totalPages, fonts) {
     detectedRoles.statement = statementEntry.page;
   }
 
-  const lastNonBlank = nonBlankEntries[nonBlankEntries.length - 1];
-  if (lastNonBlank) {
-    detectedRoles["final-material"] = lastNonBlank.page;
-  }
+  const lastVisible = Math.max(nonBlankEntries.at(-1)?.page ?? 0, pixels.visibleNonTextPages.at(-1) ?? 0);
+  if (lastVisible) detectedRoles["final-material"] = lastVisible;
 
-  const orderedRoleKeys = [
-    "chinese-cover",
-    "english-cover",
-    "authorization",
-    "chinese-abstract",
-    "table-of-contents",
-    "body-opening",
-    "figure-table-equation",
-    "references",
-    "statement",
-    "final-material",
-  ];
+  const orderedRoleKeys = manifest.visualReview.pageRoles.map(role => role.id);
   const sampleSet = new Set();
   for (const key of orderedRoleKeys) {
     const page = detectedRoles[key];
-    if (page && !blankSet.has(page)) {
+    if (page && sampleSet.size < 10 && !blankSet.has(page)) {
       sampleSet.add(page);
     }
   }
-  if (sampleSet.size === 0 && nonBlankEntries[0]) {
-    sampleSet.add(nonBlankEntries[0].page);
+  if (sampleSet.size < 10 && pixels.probePage) sampleSet.add(pixels.probePage);
+  const recommendedSamplePages = [...sampleSet].sort((a, b) => a - b);
+  const risks = new Map();
+  function flag(page, reason) {
+    if (!page || sampleSet.has(page) || blankSet.has(page)) return;
+    if (!risks.has(page)) risks.set(page, []);
+    risks.get(page).push(reason);
   }
-  const recommendedSamplePages = Array.from(sampleSet)
-    .sort((a, b) => a - b)
-    .slice(0, 10);
-
+  for (const item of info.nonA4Pages) flag(item.page, "non_a4");
+  for (const page of info.landscapePages) flag(page, "landscape");
+  for (const page of pixels.visibleNonTextPages) flag(page, "visible_without_text");
+  for (const entry of nonBlankEntries) {
+    if (entry.page > bodyStartPage && entry.page < (detectedRoles.references ?? totalPages + 1)
+        && entry.lines.length <= 3) flag(entry.page, "sparse_body");
+  }
+  for (const page of pixels.unverifiedPages) flag(page, "no_text_unverified");
   return {
     checked: true,
-    textLayerReliable: true,
-    blankPages,
+    textLayerReliable: nonBlankEntries.length > 0,
+    ...pixels,
     detectedRoles,
     recommendedSamplePages,
+    additionalSamplePages: [...risks.keys()].slice(0, 4),
+    riskReasons: Object.fromEntries(risks),
   };
 }
 
-function buildFindings(info, fonts, pageMap) {
+function dimensionFindings(info) {
   const findings = [];
 
-  if (info.encrypted) {
+  if (info && !info.sizesComplete) {
     findings.push({
-      ruleId: "pdf-audit.machine-preflight",
-      severity: "required",
-      message: "PDF is encrypted; submission requires unencrypted PDF.",
+      ruleId: "pdf.a4-consistency", severity: "required", result: "unknown",
+      message: `Only ${info.perPageChecked}/${info.pages ?? "?"} page sizes checked.`,
     });
   }
-
-  if (info.nonA4Pages.length > 0) {
+  if (info?.nonA4Pages.length > 0) {
     findings.push({
       ruleId: "pdf.a4-consistency",
       severity: "required",
+      pages: info.nonA4Pages.map(item => item.page),
       message: `Found ${info.nonA4Pages.length} non-A4 page(s): ${info.nonA4Pages
         .slice(0, 10)
         .map((p) => `p.${p.page} (${p.widthPt}x${p.heightPt}pt)`)
         .join(", ")}.`,
     });
-  } else if (info.pageSize && !info.pageSize.isA4) {
+  } else if (info?.pageSize && !info.pageSize.isA4) {
     findings.push({
       ruleId: "pdf.a4-consistency",
       severity: "required",
       message: `Page size ${info.pageSize.widthPt}x${info.pageSize.heightPt}pt is not A4.`,
+    });
+  }
+
+  return findings;
+}
+
+function buildFindings(info, fonts, pageMap, outputMode) {
+  const findings = dimensionFindings(info);
+  if (info?.encrypted) {
+    findings.push({
+      ruleId: "pdf-audit.machine-preflight",
+      severity: "required",
+      message: "PDF is encrypted; submission requires unencrypted PDF.",
     });
   }
 
@@ -536,32 +618,27 @@ function buildFindings(info, fonts, pageMap) {
     });
   }
 
-  if (!info.metadata.title && !info.metadata.author) {
+  if (info && (!info.metadata.title || !info.metadata.author)) {
     findings.push({
-      ruleId: "pdf.bookmarks-metadata",
-      severity: "recommended",
-      message: "PDF Title and Author metadata are both empty (note: outline bookmark tree is not parsed by pdfinfo; verify bookmark order separately).",
-    });
-  } else {
-    findings.push({
-      ruleId: "pdf.bookmarks-metadata",
-      severity: "recommended",
-      message: "PDF metadata checked; outline bookmark tree is not parsed by pdfinfo (verify bookmark order separately).",
+      ruleId: "pdf.bookmarks-metadata", severity: "recommended", result: "unknown",
+      message: "Missing Title or Author metadata. Verify metadata and bookmarks manually.",
     });
   }
-
-  if (pageMap?.checked && pageMap.textLayerReliable && pageMap.blankPages.length > 0) {
+  if (pageMap?.blankPages.length) {
     findings.push({
-      ruleId: "headers.blank-pages",
-      severity: "recommended",
-      message: `Detected ${pageMap.blankPages.length} blank page(s): ${pageMap.blankPages.map((p) => `p.${p}`).join(", ")}. Double-sided print editions commonly insert blank even pages before major sections; for electronic submission, confirm whether blank pages should be removed or retained per department electronic rules.`,
+      ruleId: outputMode === "electronic" ? "page.electronic-blanks" : "pdf.no-source-defects",
+      severity: "recommended", result: "unknown", pages: pageMap.blankPages,
+      message: `Blank pages: ${pageMap.blankPages.join(", ")}. Verify print layout and department exceptions before removing any.`,
     });
   }
-
-  let recommendedCeiling = "conditional";
-  if (info.encrypted || unembedded.length > 0) {
-    recommendedCeiling = "unverified";
+  if (pageMap && (pageMap.reason || pageMap.unverifiedPages.length)) {
+    findings.push({
+      ruleId: "visual.high-risk-pages", severity: "recommended", result: "unknown",
+      message: pageMap.reason ?? `Unverified no-text pages: ${pageMap.unverifiedPages.join(", ")}.`,
+    });
   }
+  const recommendedCeiling = !info || !info.sizesComplete || info.encrypted !== false ||
+    info.nonA4Pages.length || unembedded.length ? "unverified" : "conditional";
 
   return { findings, recommendedCeiling };
 }
@@ -570,15 +647,25 @@ function formatHuman(payload) {
   if (payload.status !== "ok") {
     return `PDF audit tool environment error: ${payload.diagnostics.join("; ")}`;
   }
+  if (payload.scope === "sizes") {
+    const { perPageChecked, pages } = payload.pdfInfo;
+    return [`Page sizes checked: ${perPageChecked}/${pages}`, ...payload.findings.map(f => f.message)].join("\n");
+  }
+  if (payload.scope === "fonts") {
+    return [`Fonts: ${payload.fonts.total}`, ...payload.findings.map(f => f.message)].join("\n");
+  }
   const lines = [
     `PDF Audit: ${payload.input}`,
     `SHA-256: ${payload.inputSha256} (${payload.bytes} bytes)`,
     `Pages: ${payload.pdfInfo.pages ?? "unknown"} | PDF v${payload.pdfInfo.pdfVersion ?? "?"} | Encrypted: ${payload.pdfInfo.encrypted}`,
+    `Page sizes checked: ${payload.pdfInfo.perPageChecked}/${payload.pdfInfo.pages}`,
     `Page Size: ${payload.pdfInfo.pageSize?.raw ?? "unknown"} (A4=${payload.pdfInfo.pageSize?.isA4 ?? "unknown"})`,
     `Bookmarks Checked: ${payload.pdfInfo.bookmarksChecked} (metadata checked only; verify outline tree separately)`,
     `Fonts: ${payload.fonts.total} total, ${payload.fonts.unembedded.length} unembedded, ${payload.fonts.noToUnicode.length} without ToUnicode`,
-    `Blank Pages: ${payload.pageMap?.checked ? (payload.pageMap.blankPages.length > 0 ? payload.pageMap.blankPages.join(", ") : "none") : "not checked"}`,
+    `Confirmed blank pages: ${payload.pageMap.blankPages.join(", ") || "none confirmed"}`,
+    `Unverified pages: ${payload.pageMap.reason ?? (payload.pageMap.unverifiedPages.join(", ") || "none")}`,
     `Recommended Sample Pages: ${payload.pageMap?.recommendedSamplePages?.length ? payload.pageMap.recommendedSamplePages.join(", ") : "none"}`,
+    `Additional pages: ${payload.pageMap.additionalSamplePages.join(", ") || "none"}`,
     `Recommended ceiling (read-only audit without source rebuild): ${payload.recommendedCeiling}`,
     `Findings (${payload.findings.length}):`,
   ];
@@ -608,13 +695,13 @@ function main() {
     return 2;
   }
 
-  const pdfinfoBin = findBinary(options.pdfinfo, "pdfinfo");
-  const pdffontsBin = findBinary(options.pdffonts, "pdffonts");
-  const pdftotextBin = findBinary(options.pdftotext, "pdftotext");
-  if (!pdfinfoBin || !pdffontsBin) {
+  const pdfinfoBin = options.fontsOnly ? null : findBinary(options.pdfinfo, "pdfinfo");
+  const pdffontsBin = options.sizesOnly ? null : findBinary(options.pdffonts, "pdffonts");
+  const pdftotextBin = options.sizesOnly || options.fontsOnly ? null : findBinary(options.pdftotext, "pdftotext");
+  if ((!options.fontsOnly && !pdfinfoBin) || (!options.sizesOnly && !pdffontsBin)) {
     const diagnostics = [];
-    if (!pdfinfoBin) diagnostics.push("pdfinfo executable not found");
-    if (!pdffontsBin) diagnostics.push("pdffonts executable not found");
+    if (!options.fontsOnly && !pdfinfoBin) diagnostics.push("pdfinfo executable not found");
+    if (!options.sizesOnly && !pdffontsBin) diagnostics.push("pdffonts executable not found");
     const payload = {
       schemaVersion: 1,
       status: "tool_environment_error",
@@ -629,38 +716,40 @@ function main() {
   const inputSha256 = createHash("sha256").update(readFileSync(input)).digest("hex");
   const bytes = statSync(input).size;
 
-  const baseInfoRes = spawnSync(pdfinfoBin, [input], {
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER,
-  });
-  if (baseInfoRes.error || baseInfoRes.status !== 0) {
-    const payload = {
-      schemaVersion: 1,
-      status: "tool_environment_error",
-      input,
-      diagnostics: [
-        baseInfoRes.error?.message || baseInfoRes.stderr.trim() || `pdfinfo exited ${baseInfoRes.status}`,
-      ],
-    };
-    if (options.json) console.log(JSON.stringify(payload, null, 2));
-    else console.error(formatHuman(payload));
-    return 3;
-  }
-
-  const baseInfo = parsePdfInfo(baseInfoRes.stdout);
-  let detailedStdout = baseInfoRes.stdout;
-  if (baseInfo.pages && baseInfo.pages >= 1 && baseInfo.pages <= 500) {
-    const pageInfoRes = spawnSync(
-      pdfinfoBin,
-      ["-f", "1", "-l", String(baseInfo.pages), input],
-      { encoding: "utf8", maxBuffer: MAX_BUFFER },
-    );
-    if (!pageInfoRes.error && pageInfoRes.status === 0) {
-      detailedStdout = pageInfoRes.stdout;
+  let info = null;
+  if (!options.fontsOnly) {
+    const baseInfoRes = spawnSync(pdfinfoBin, [input], {
+      encoding: "utf8",
+      maxBuffer: MAX_BUFFER,
+    });
+    if (baseInfoRes.error || baseInfoRes.status !== 0) {
+      const payload = {
+        schemaVersion: 1,
+        status: "tool_environment_error",
+        input,
+        diagnostics: [
+          baseInfoRes.error?.message || baseInfoRes.stderr.trim() || `pdfinfo exited ${baseInfoRes.status}`,
+        ],
+      };
+      if (options.json) console.log(JSON.stringify(payload, null, 2));
+      else console.error(formatHuman(payload));
+      return 3;
     }
-  }
-  const info = parsePdfInfo(detailedStdout);
 
+    info = checkPageSizes(pdfinfoBin, input, parsePdfInfo(baseInfoRes.stdout));
+  }
+
+  if (options.sizesOnly) {
+    const { pages, perPageChecked, sizesComplete, nonA4Pages, landscapePages, pageSize } = info;
+    const payload = {
+      schemaVersion: 1, status: "ok", scope: "sizes", input, inputSha256, bytes,
+      pdfInfo: { pages, perPageChecked, sizesComplete, nonA4Pages, landscapePages, pageSize },
+      tools: { pdfinfo: pdfinfoBin }, fonts: null, pageMap: null,
+      findings: dimensionFindings(info),
+    };
+    console.log(options.json ? JSON.stringify(payload, null, 2) : formatHuman(payload));
+    return 0;
+  }
   const fontsRes = spawnSync(pdffontsBin, [input], {
     encoding: "utf8",
     maxBuffer: MAX_BUFFER,
@@ -679,15 +768,21 @@ function main() {
     return 3;
   }
 
-  const fonts = parsePdfFonts(fontsRes.stdout);
-  const pageMap = analyzePageMap(pdftotextBin, input, info.pages, fonts);
-  const { findings, recommendedCeiling } = buildFindings(info, fonts, pageMap);
+  const { fonts, parseComplete } = parsePdfFonts(fontsRes.stdout);
+  const pageMap = info ? analyzePageMap(pdftotextBin, input, info, fonts, options.candidates) : null;
+  const { findings, recommendedCeiling } = buildFindings(info, fonts, pageMap, options.outputMode);
 
+  if (!parseComplete) {
+    findings.push({ ruleId: "pdf.fonts", severity: "required", result: "unknown",
+      message: "Incomplete font table. Verify the font listing before concluding." });
+  }
   const payload = {
     schemaVersion: 1,
     status: "ok",
     input,
     inputSha256,
+    scope: options.fontsOnly ? "fonts" : "pdf",
+    outputMode: options.outputMode,
     bytes,
     tools: {
       pdfinfo: pdfinfoBin,
@@ -697,6 +792,7 @@ function main() {
     pdfInfo: info,
     pageMap,
     fonts: {
+      parseComplete,
       total: fonts.length,
       items: fonts,
       unembedded: fonts.filter((f) => !f.embedded).map((f) => f.name),
@@ -705,7 +801,7 @@ function main() {
       substituteFonts: fonts.filter((f) => SUBSTITUTE_FONT_PATTERN.test(f.name)).map((f) => f.name),
       preferredFonts: fonts.filter((f) => PREFERRED_FONT_PATTERN.test(f.name)).map((f) => f.name),
     },
-    recommendedCeiling,
+    recommendedCeiling: parseComplete ? recommendedCeiling : "unverified",
     findings,
   };
 

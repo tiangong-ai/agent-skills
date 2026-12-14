@@ -17,8 +17,8 @@ checkPaths:
   - scripts/**
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: bb83ba5b6a43f195e8be0bef502ecd996b07558b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
 ---
 
 # Skills Development Runbook
@@ -126,6 +126,11 @@ Dockerfiles or dependency inputs change. The targeted and full clean-container
 suites also run `docx-tool.test.mjs` and `pdf-audit-and-convert.test.mjs` using
 standard-library Python/Node and Poppler tools without adding extra container
 dependencies.
+
+The thesis suite also runs `safety-and-coverage.test.mjs`. Its synthetic
+`scan-and-blank.pdf` can be reproduced with
+`python3 tsinghua-graduate-thesis/scripts/tests/fixtures/build-coverage-pdf.py`.
+The installed workflow has no dependency on the test directory.
 
 Run representative script tests when a skill script changes.
 

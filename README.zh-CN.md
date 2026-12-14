@@ -13,8 +13,8 @@ checkPaths:
   - README.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
 ---
 
 # 天工 AI Skills
@@ -107,6 +107,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
+  可直接问格式数值，也可指定只检查字体或纸张尺寸。脚本使用 Node.js 24，Word 处理需要 Python 3.11+，PDF 检查需要 Poppler。修复仅生成副本，可选用 LibreOffice 导出预览。
 - 安装天工 KB 导入工作流:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest
