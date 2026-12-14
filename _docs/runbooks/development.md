@@ -17,8 +17,8 @@ checkPaths:
   - scripts/**
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # Skills Development Runbook
@@ -122,7 +122,15 @@ loads a real Poppler library whose compiled data directory is fault-injected;
 do not replace it with mocked stderr or a text-only assertion. Record the RED,
 turn the suite GREEN in a new container, and run both the targeted and full
 repository gates with `--cold-build` before PR delivery whenever their
-Dockerfiles or dependency inputs change.
+Dockerfiles or dependency inputs change. The targeted and full clean-container
+suites also run `docx-tool.test.mjs` and `pdf-audit-and-convert.test.mjs` using
+standard-library Python/Node and Poppler tools without adding extra container
+dependencies.
+
+The thesis suite also runs `safety-and-coverage.test.mjs`. Its synthetic
+`scan-and-blank.pdf` can be reproduced with
+`python3 tsinghua-graduate-thesis/scripts/tests/fixtures/build-coverage-pdf.py`.
+The installed workflow has no dependency on the test directory.
 
 Run representative script tests when a skill script changes.
 

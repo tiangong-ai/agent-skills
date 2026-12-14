@@ -1,55 +1,30 @@
-# PDF 视觉 QA
+# 查看 PDF 实际版面
 
-机器检查不能证明页面看起来正确。每次最终编译后都要渲染代表页并实际查看。
+机器检查能确认页面尺寸和字体记录。排版、裁切、缺字等视觉判断必须来自实际看过的图像。使用以下脚本，避免渲染工具出错却仍生成空白图。
 
-## 预检
+## 选择页面
+
+- **初查和专项**无需 `pageMap`。先看学生指出的位置，或选少量有代表性的页。用户限定只读尺寸、字体等信息时不渲染。
+- **完整审查**先看 `pageMap.checked`、`textLayerReliable` 与 `reason`。第一轮参考 `recommendedSamplePages`，通常最多 10 页。对照[页面类型](format-requirements.json)选择适用的中英文封面、授权页、摘要、目录、正文开头、复杂图表公式、参考文献、声明和最后一页。
+- 第二轮按 `riskReasons` 和 `additionalSamplePages` 补看疑点，通常最多 4 页。优先检查尺寸异常、扫描、内容稀疏、复杂换页和相邻页。文字少只是线索。自动探测最多覆盖 12 个无文本候选页。不能定位时从已知页、首末页选取，明确未覆盖范围。
+- 学生要求逐页查看时分批执行，报告实际进度。逐页尺寸检查和视觉抽查分别计数。只有实际查看过图像才计入已看页数。
+
+## 渲染与判断
+
+用 `probePage` 或有可见内容的物理页作对照。`pages` 是本批要看的页码，用逗号分隔，可以包含疑似空白页。每批使用新的系统临时目录。
 
 ```bash
-SKILL_DIR='/absolute/path/to/tsinghua-graduate-thesis'
-pdfinfo thesis.pdf
-pdffonts thesis.pdf
-render_dir=$(mktemp -d "${TMPDIR:-/tmp}/tsinghua-thesis-render.XXXXXX")
-node "$SKILL_DIR/scripts/render-pdf.mjs" \
-  --input thesis.pdf \
-  --output-dir "$render_dir" \
-  --first-page 1 \
-  --last-page 1 \
-  --probe-page 1 \
-  --dpi 150 \
-  --json
+render_dir=$(mktemp -d)
+node "$SKILL_DIR/scripts/render-pdf.mjs" --input "$pdf" \
+  --output-dir "$render_dir" --pages "$pages" --probe-page "$probe" --dpi 150 --json
 ```
 
-要求 A4 页面、预期页数与空白页策略、字体嵌入、书签/元数据和非加密状态符合本次提交要求。若工具支持，先用文本/书签搜索定位页面，再渲染；不要依赖文本抽取判断版式。
+- `ok` 时查看 `outputs` 对应图片。核对边距、页眉页码、层级与换行、图表跨页、公式编号、扫描清晰度及文字遮挡。签名区域检查是否完整，真实性由本人确认。
+- `renderer_probe_inconclusive` 表示对照页不足以判断，换有内容的页重试。`output_conflict` 时换空目录，不覆盖已有文件。
+- `renderer_environment_error` 时查 `attempts`。缺程序、语言包或字体数据等须有诊断支持。没有可用图像时，保留其他检查结果，将版面标为未验证。
 
-`--probe-page` 必须是已知含可见文字或图形的页面。对不连续的代表页分别运行命令，并为每轮使用新的空输出目录。需要锁定 renderer 时可重复传入 `--candidate /absolute/path/to/pdftoppm`；未传时脚本依次检查 `PDFTOPPM`、`PATH` 和常见 Homebrew 位置。
+## 判断页面是否空白
 
-## Renderer 健康门禁
+给渲染命令加 `--check-ink`，只探测获准查看的页。按 `pageInk[].page` 核对物理页码及对应图片。`visible` 有可见像素，`zero` 在探测分辨率下未检出，`unverified` 表示信号不足或探测失败。仅当非空对照有效、计数为零且对应图片也为空白时，才报告空白。证据冲突时单独重查该页，无法确认就标明未验证。是否需要保留取决于用户的提交用途和院系要求。
 
-不要直接调用裸 `pdftoppm` 做最终审查。某些被移动后的 Poppler 运行时找不到 `poppler-data`，会在退出码仍为 0 时生成空白图片。helper 会用真实 PDF 页面探测候选 renderer，并把以下错误视为运行环境故障：
-
-- `Missing language pack`
-- `Unknown font tag`
-- `No font in show` / `No font in show/space`
-- `Couldn't find ... CMap file`
-- 已知非空探测页没有足够可见像素
-
-只有 JSON 结果为 `status: "ok"` 才能查看其 `outputs` 并继续视觉结论。若所有候选均失败，结果为 `renderer_environment_error`：停止本轮视觉判定，修复/提供健康 renderer 后重跑，并把论文状态记为“未验证”。不得据空白输出报告“论文缺字”，也不得为迎合故障截图修改 LaTeX 源。
-
-## 必看页面角色
-
-从 [格式要求清单](format-requirements.json) 的 `visualReview.pageRoles` 选择：中文封面、英文封面、授权页、中文摘要、目录、正文第一页、包含图表公式的复杂页、参考文献、声明页和最后一项材料。缺少某类页面时记录“不适用”，不要用别的页面冒充。
-
-每页检查：
-
-- 裁切、页面尺寸、边距、居中和左右页位置
-- 中文/西文字体、字号层级、行距、字距与粗细
-- 页眉、页脚、页码制式和重置点
-- 长标题换行、目录悬挂、图表题注、公式编号和参考文献悬挂缩进
-- 扫描页清晰度、方向、裁切、页眉页码叠加与签名真实性
-- 缺字、乱码、黑块、重叠、溢出、孤行、意外空页或低分辨率图片
-
-## 迭代规则
-
-发现缺陷后回到 LaTeX 源或配置修复，重新完整编译，再渲染受影响页以及相邻页。不要直接编辑最终 PDF 来掩盖源文件问题。
-
-只有 helper 确认 renderer 健康，且最新一轮代表页检查没有可见缺陷，才能将视觉状态标记为“已验证”。如最终字体环境、院系专用规则、真实扫描页或健康 renderer 缺失，只能标记“有条件通过”或“未验证”。
+记录实际查看的物理页码和发现。获准修复时修改源文件副本并重新导出，基于新文件复查改动页及相邻页。

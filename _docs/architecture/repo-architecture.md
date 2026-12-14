@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: 7085a2f1aaa573f6c99f60cef4ed60c9a8787e96
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # Skills Repository Architecture
@@ -169,12 +169,31 @@ its `sandboxed-ide.md` reference. It owns no duplicate research schema or
 control-plane behavior. Independent review remains a CLI-owned Codex/Claude
 route through either the native platform capsule or the signed sidecar bridge.
 
-`tsinghua-graduate-thesis/scripts/render-pdf.mjs` is the thesis visual-QA
-renderer boundary. It probes a known nonblank page from the actual PDF, rejects
-Poppler language-pack/font failures even when the child process exits zero, and
-may fall through to another explicit or discovered `pdftoppm` candidate. Its
-clean-container suite uses a privacy-safe embedded CID Type 0C Adobe-GB1 PDF and
-a real fault-injected Poppler library; it does not mock renderer stderr.
+`tsinghua-graduate-thesis` defaults to a read-only first pass on an
+unambiguous manuscript. Word inspection skips submission-specific findings
+when the mode is unknown. The PDF `--initial` pass checks metadata, sizes and
+fonts without extracting body text or rendering. Specific questions, scoped
+checks, copy repairs and full reviews follow their own workflows.
+`references/format-requirements.json` distinguishes institutional rules,
+template guidance and internal checks. Department exceptions come from the
+current task. A single `requirements.mjs --id` query returns the rule and
+its conditions without assuming a degree, output mode or file format.
+`scripts/docx-tool.py` validates the package, plans explicit section edits
+and verifies a staged copy in the same output mode.
+`scripts/docx-to-pdf.mjs` checks its private snapshot with the
+same helper before trying a converter.
+
+`scripts/render-pdf.mjs` and `scripts/audit-pdf.mjs` share the renderer
+probe in `scripts/pdf-renderer.mjs`. A zero exit with a Poppler font or
+language-pack error fails the probe. Blank detection requires a visible
+control page on the same renderer. An inconclusive control and an existing
+output path have distinct failure statuses. For blank-page reviews, the
+optional `--check-ink` flag pairs each physical page with its measured
+pixel count. Weak or failed probes remain unverified.
+Page-size coverage is independent of text
+sampling. `scripts/review-report.mjs` records scoped evidence and gaps without
+assigning a submission verdict. Real Adobe-GB1 and raster/blank PDF fixtures
+exercise these boundaries in the isolated container.
 
 `web-resource-acquire` uses the Node HTTP(S) client for checked connections.
 Each redirect receives a fresh address check and custom headers stay on their

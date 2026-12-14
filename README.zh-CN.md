@@ -13,8 +13,8 @@ checkPaths:
   - README.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-09
-lastReviewedCommit: 75ba1c8682083bdcb2942278199f7bab9b55e26b
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # 天工 AI Skills
@@ -103,7 +103,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-auto-research --skill tiangong-kb-sci-search
   ```
-- 安装清华研究生学位论文 LaTeX 工作流:
+- 安装清华研究生学位论文技能（支持 LaTeX 和 Word 格式检查、副本修复及 PDF 只读检查）：
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
