@@ -23,4 +23,8 @@ node "$SKILL_DIR/scripts/render-pdf.mjs" --input "$pdf" \
 - `renderer_probe_inconclusive` 表示对照页不足以判断，换有内容的页重试。`output_conflict` 时换空目录，不覆盖已有文件。
 - `renderer_environment_error` 时查 `attempts`。缺程序、语言包或字体数据等须有诊断支持。没有可用图像时，保留其他检查结果，将版面标为未验证。
 
+## 判断页面是否空白
+
+给渲染命令加 `--check-ink`，只探测获准查看的页。按 `pageInk[].page` 核对物理页码及对应图片。`visible` 有可见像素，`zero` 在探测分辨率下未检出，`unverified` 表示信号不足或探测失败。仅当非空对照有效、计数为零且对应图片也为空白时，才报告空白。证据冲突时单独重查该页，无法确认就标明未验证。是否需要保留取决于用户的提交用途和院系要求。
+
 记录实际查看的物理页码和发现。获准修复时修改源文件副本并重新导出，基于新文件复查改动页及相邻页。

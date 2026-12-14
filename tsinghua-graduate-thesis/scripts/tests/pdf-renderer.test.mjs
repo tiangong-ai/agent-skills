@@ -196,3 +196,25 @@ test("an empty control page is inconclusive, and a visible control can validate 
   assert.equal(attempt("1").status, "output_conflict");
   assert.deepEqual(readFileSync(visible.outputs[0]), saved);
 });
+
+test("requested ink measurements tie visible and white images to physical page numbers", t => {
+  const dir = mkdtempSync(join(tmpdir(), "thesis-page-ink-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = join(testDir, "fixtures", "scan-and-blank.pdf");
+  const render = (candidate, probe) => {
+    const run = spawnSync(process.execPath, [renderer, "--input", input, "--output-dir", dir, "--json",
+      "--pages", "2,1", "--probe-page", probe, "--candidate", candidate, "--check-ink"], { encoding: "utf8" });
+    assert.notEqual(run.status, 2, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  const uncertain = render(healthyRenderer, "2");
+  assert.equal(uncertain.status, "renderer_probe_inconclusive");
+  assert.equal(uncertain.pageInk, undefined);
+  const result = render(healthyRenderer, "1");
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.pageInk.map(row => row.page), result.pages);
+  assert.equal(result.pageInk[0].state, "visible");
+  assert.ok(result.pageInk[0].nonWhitePixels > 0);
+  assert.equal(result.pageInk[1].state, "zero");
+  assert.equal(result.pageInk[1].nonWhitePixels, 0);
+});

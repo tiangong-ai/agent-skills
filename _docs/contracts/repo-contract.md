@@ -18,7 +18,7 @@ checkPaths:
   - scripts/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d40f4923a98bc7cf882f6a64aa40cd3702fd8b7d
+lastReviewedCommit: 7073b2d820d24f4102e5f2189b2a20a4f9469d44
 ---
 
 # Skills Repository Contract

@@ -13,6 +13,7 @@ Options:
   --last-page <n>    Last page to render (default: first page)
   --pages <n1,n2,...> Explicit comma-separated pages to render (max 1000)
   --probe-page <n>   Known nonblank page used to validate the renderer
+  --check-ink        Measure visible pixels for each requested page using the validated renderer
   --dpi <n>          PNG resolution from 36 to 600 (default: 150)
   --candidate <path> Try an exact pdftoppm executable; may be repeated
   --json             Emit one machine-readable result
@@ -58,6 +59,7 @@ function parsePagesList(raw) {
 function parseArgs(argv) {
   const options = {
     candidates: [],
+    checkInk: false,
     dpi: 150,
     firstPage: 1,
     hasFirstPage: false,
@@ -73,6 +75,10 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help") return { help: true };
+    if (arg === "--check-ink") {
+      options.checkInk = true;
+      continue;
+    }
     if (arg === "--json") {
       options.json = true;
       continue;
@@ -180,11 +186,25 @@ function cleanFailedOutputs(outputs) {
   for (const output of outputs ?? []) rmSync(output, { force: true });
 }
 
+// Only run after a visible control succeeds on this renderer and document.
+// Keep faint marks and failed probes distinct from a genuine zero reading.
+function measurePageInk(candidate, input, page, controlPage, control) {
+  const result = page === controlPage ? control : probeRenderer(candidate, input, page);
+  const count = result.probe?.nonWhitePixels ?? null;
+  let state = "unverified";
+  if (result.status === "ok") state = "visible";
+  else if (result.status === "renderer_probe_inconclusive" && count === 0) state = "zero";
+  return { page, state, nonWhitePixels: count,
+    ...(state === "unverified" && { diagnostics: result.diagnostics }) };
+}
+
 function formatHuman(payload) {
   if (payload.status === "ok") {
     return [
       `Renderer: ${payload.renderer}`,
       `Probe page ${payload.probe.page}: ${payload.probe.nonWhitePixels} visible pixels`,
+      ...(payload.pageInk ?? []).map(row =>
+        `Page ${row.page}: ${row.state} (${row.nonWhitePixels ?? "unknown"} non-white control pixels)`),
       ...payload.outputs.map((output) => `Rendered: ${output}`),
     ].join("\n");
   }
@@ -262,6 +282,9 @@ function main() {
       lastPage: options.pages[options.pages.length - 1],
       outputs: rendered.outputs,
       pages: options.pages,
+      ...(options.checkInk && {
+        pageInk: options.pages.map(page => measurePageInk(candidate, input, page, options.probePage, probe)),
+      }),
       probe: { page: options.probePage, ...probe.probe },
       renderer: candidate,
       rendererVersion: version,

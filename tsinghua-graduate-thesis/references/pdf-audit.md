@@ -9,7 +9,7 @@ node "$SKILL_DIR/scripts/audit-pdf.mjs" --input "$pdf" --initial --json
 ```
 
 - **初查**用 `--initial` 检查纸张、加密、元数据和字体。不抽取正文或生成页面图像，`pageMap` 为空。需要判断显示效果或文件没有可解析字体时，在用户允许的范围内[抽看页面](visual-qa.md)。
-- **专项**将上述参数换成 `--sizes-only` 或 `--fonts-only`。前者只核对逐页尺寸，后者只读字体表。两者均不提取正文或渲染。其他专项只取判断所需的证据。
+- **专项**将上述参数换成 `--sizes-only` 或 `--fonts-only`。前者只核对逐页尺寸，后者只读字体表。两者均不提取正文或渲染。核对空白页时按[实际版面检查](visual-qa.md)用 `render-pdf.mjs --check-ink` 对照页码、像素和图像。其他专项只取判断所需的证据。
 - **完整审查**去掉范围参数，按已知用途加 `--output-mode print` 或 `--output-mode electronic`，将 JSON 保存至 `"$work/audit.json"`。依赖 `pdfinfo`、`pdffonts`，全文定位用 `pdftotext`，图像检查用 `pdftoppm`。
 
 ## 解读结果

@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d40f4923a98bc7cf882f6a64aa40cd3702fd8b7d
+lastReviewedCommit: 7073b2d820d24f4102e5f2189b2a20a4f9469d44
 ---
 
 # Skills Repository Architecture
@@ -187,7 +187,10 @@ same helper before trying a converter.
 probe in `scripts/pdf-renderer.mjs`. A zero exit with a Poppler font or
 language-pack error fails the probe. Blank detection requires a visible
 control page on the same renderer. An inconclusive control and an existing
-output path have distinct failure statuses. Page-size coverage is independent of text
+output path have distinct failure statuses. For blank-page reviews, the
+optional `--check-ink` flag pairs each physical page with its measured
+pixel count. Weak or failed probes remain unverified.
+Page-size coverage is independent of text
 sampling. `scripts/review-report.mjs` records scoped evidence and gaps without
 assigning a submission verdict. Real Adobe-GB1 and raster/blank PDF fixtures
 exercise these boundaries in the isolated container.
