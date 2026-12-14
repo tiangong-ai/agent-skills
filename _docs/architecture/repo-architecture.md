@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 360da007e54c1a11eceb54ec8538049df80e534f
+lastReviewedCommit: 7f0dc055ec55892dcf990b6c09019fd3c7f03d72
 ---
 
 # Skills Repository Architecture
@@ -169,11 +169,15 @@ its `sandboxed-ide.md` reference. It owns no duplicate research schema or
 control-plane behavior. Independent review remains a CLI-owned Codex/Claude
 route through either the native platform capsule or the signed sidecar bridge.
 
-`tsinghua-graduate-thesis` routes individual questions, scoped checks, copy
-repairs and full reviews separately. `references/format-requirements.json`
-holds rule IDs and machine parameters. `scripts/docx-tool.py` validates the
-package, plans explicit section edits and verifies a staged copy in the same
-output mode. `scripts/docx-to-pdf.mjs` checks its private snapshot with the
+`tsinghua-graduate-thesis` defaults to a read-only first pass on an
+unambiguous manuscript. Word inspection skips submission-specific findings
+when the mode is unknown. The PDF `--initial` pass checks metadata, sizes and
+fonts without extracting body text or rendering. Specific questions, scoped
+checks, copy repairs and full reviews follow their own workflows.
+`references/format-requirements.json` holds rule IDs and machine parameters.
+`scripts/docx-tool.py` validates the package, plans explicit section edits
+and verifies a staged copy in the same output mode.
+`scripts/docx-to-pdf.mjs` checks its private snapshot with the
 same helper before trying a converter.
 
 `scripts/render-pdf.mjs` and `scripts/audit-pdf.mjs` share the renderer

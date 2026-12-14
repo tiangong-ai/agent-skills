@@ -26,6 +26,38 @@ function run(script, args, code = 0) {
   return result;
 }
 
+test("Word inspection without a submission mode checks shared rules only", t => {
+  const input = join(workspace(t), "论文.docx");
+  buildTestDocx(input, { mode: "print" });
+  const args = ["inspect", "--input", input];
+  const initial = run("docx-tool.py", args);
+  assert.equal(initial.outputMode, null);
+  assert.ok(initial.findings.some(f => f.ruleId === "page.content-margins"));
+  assert.ok(!initial.findings.some(f => f.ruleId === "page.electronic-blanks"));
+  const electronic = run("docx-tool.py", [...args, "--output-mode", "electronic"]);
+  assert.ok(electronic.findings.some(f => f.ruleId === "page.electronic-blanks"));
+});
+
+test("initial PDF check reads sizes and fonts without text extraction or rendering", t => {
+  const stub = join(workspace(t), "unexpected");
+  writeFileSync(stub, '#!/bin/sh\ntouch "' + stub + '.ran"\nexit 1\n', { mode: 0o755 });
+  const args = ["--input", fixture, "--initial", "--candidate", stub, "--pdftotext", stub];
+  const initial = run("audit-pdf.mjs", args);
+  assert.equal(initial.scope, "initial");
+  assert.equal(initial.pdfInfo.perPageChecked, 2);
+  assert.equal(initial.fonts.total, 0);
+  assert.equal(initial.pageMap, null);
+  assert.equal(initial.tools.pdftotext, null);
+  assert.equal(initial.recommendedCeiling, "unverified");
+  const human = spawnSync(process.execPath, [join(scripts, "audit-pdf.mjs"), ...args], { encoding: "utf8" });
+  assert.equal(human.status, 0, human.stderr);
+  assert.ok(!existsSync(stub + ".ran"));
+  for (const flag of ["--fonts-only", "--sizes-only"]) {
+    const conflict = spawnSync(process.execPath, [join(scripts, "audit-pdf.mjs"), ...args, flag]);
+    assert.equal(conflict.status, 2);
+  }
+});
+
 test("verified covers survive a second repair and uncertain sections stay untouched", t => {
   const dir = workspace(t);
   const input = join(dir, "orig.docx");

@@ -1,4 +1,4 @@
 interface:
   display_name: "Tsinghua Graduate Thesis"
   short_description: "Check thesis formatting, repair copies and audit PDFs"
-  default_prompt: "Use $tsinghua-graduate-thesis to check my Tsinghua graduate thesis and explain any changes I need before submission."
+  default_prompt: "$tsinghua-graduate-thesis 帮我看一下我的这个论文格式有没有问题"

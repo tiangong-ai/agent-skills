@@ -15,11 +15,10 @@
 SKILL_DIR='/absolute/path/to/tsinghua-graduate-thesis'
 python3 "$SKILL_DIR/scripts/docx-tool.py" inspect \
   --input /path/to/thesis.docx \
-  --output-mode electronic \
   --json
 ```
 
-3. 识别现有节数量、各节页面尺寸与边距、核心样式（`Normal`、`Heading1`–`Heading4`、`Header`、`Footer`、`FootnoteText`）、`settings.xml` 中的 `w:updateFields`，以及中文摘要字符数/插图违规、局部格式覆盖和连续空段。
+3. 未知用途时按上例初查，跳过电子版和打印版专属判断。确认用途后加 `--output-mode electronic` 或 `--output-mode print`。识别现有节数量、各节页面尺寸与边距、核心样式（`Normal`、`Heading1`–`Heading4`、`Header`、`Footer`、`FootnoteText`）、`settings.xml` 中的 `w:updateFields`，以及中文摘要字符数/插图违规、局部格式覆盖和连续空段。
 
 ## 2. 在独立副本上安全修复
 

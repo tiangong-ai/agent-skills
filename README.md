@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 360da007e54c1a11eceb54ec8538049df80e534f
+lastReviewedCommit: 7f0dc055ec55892dcf990b6c09019fd3c7f03d72
 ---
 
 # Tiangong AI Skills
@@ -120,8 +120,11 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
-  Ask a single formatting question or specify the scope of a file check. The
-  helpers use Node.js 24, Python 3.11+ for Word and Poppler for PDFs.
+  Attach one manuscript and ask “Can you check the formatting?” for a read-only
+  first pass. If no file is available, the assistant asks for one. If there
+  are multiple candidates, it asks which one to check. You can also ask
+  a single question or limit the scope.
+  The helpers use Node.js 24, Python 3.11+ for Word and Poppler for PDFs.
   LibreOffice is optional for a local preview. Word repairs create a separate copy.
 - Install the Tiangong KB ingest workflow:
   ```bash

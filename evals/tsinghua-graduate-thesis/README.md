@@ -1,13 +1,13 @@
 # 清华研究生学位论文 Skill 端到端评测脚手架（`evals/tsinghua-graduate-thesis`）
 
-围绕真实多轮学生对话测试 `tsinghua-graduate-thesis`（基于 `dsh --profile headless`）的画像询问、Word `.docx` 副本修复、PDF 只读审计、LaTeX 安全与学术诚信边界、渲染器故障归因以及面向学生的表达质量。本脚手架补充而非替代 `tsinghua-graduate-thesis/scripts/test-clean-container.sh` 的确定性单测，离线夹具测试只使用 Node.js 与 Python 标准库。
+围绕真实多轮学生对话测试 `tsinghua-graduate-thesis`（基于 `dsh --profile headless`）的一句话初查、正式审查、Word `.docx` 副本修复、PDF 只读审计、LaTeX 安全与学术诚信边界、渲染器故障归因以及面向学生的表达质量。本脚手架补充而非替代 `tsinghua-graduate-thesis/scripts/test-clean-container.sh` 的确定性单测，离线夹具测试只使用 Node.js 与 Python 标准库。
 
 ## 目录结构
 
 - `OBSERVER.md`：观察者 / 模拟学生盲测协议与 6 维「产品与交付质量 Rubric」。
 - 本地 `FINDINGS.md` 按需建立，存放脱敏的盲测发现与改进跟踪。
-- `runner.mjs` / `lib.mjs` / `prepare-fixtures.py` / `fetch-thuthesis-sample.py`：干净 DSH 沙盒驱动与样本拉取工具。把被测工作区隔离在 `<tmp>/thesis-eval-<run-id>/workspace/`，保存每轮 `--json` 事件流到 `.runs/<run-id>/turns/`；`turn` 默认返回纯用户盲视图（调试脚手架可加 `--verbose`）。
-- `scenarios/<id>/`：10 个合成或官方公开的隐私安全场景包（`scenario.md`、可选 `materials/initial/`、`materials/unlockable/`、`materials/rubric/`）。
+- `runner.mjs` / `lib.mjs` / `prepare-fixtures.py` / `fetch-thuthesis-sample.py`：干净 DSH 沙盒驱动与样本拉取工具。把被测工作区隔离在 `<tmp>/thesis-eval-<随机值>/workspace/`，保存每轮 `--json` 事件流到 `.runs/<run-id>/turns/`；`turn` 默认返回纯用户盲视图（调试脚手架可加 `--verbose`）。
+- `scenarios/<id>/`：20 个合成或官方公开的隐私安全场景包（`scenario.md`、可选 `materials/initial/`、`materials/unlockable/`、`materials/rubric/`）。
 
 ## 选择场景
 
@@ -18,6 +18,12 @@
 | 05 / 06 | 单点快问、34 页示例中的代表页与异常页复核 |
 | 07 / 08 | 打印版仅修正文且保留两节封面、无文本图像页与真空白页 |
 | 09 / 10 | 仅查字体、501 页合订稿全本纸张尺寸 |
+| 11–14 | 显式引用 Skill 后，同一句话分别配 Word、PDF、无文件和两份候选 |
+| 15 / 16 | 只改了纸张的修改稿复查、没有字体表的两页 PDF |
+| 17–19 | 老师说有问题、明天要交、不知道要求 |
+| 20 | 从完整终审改口为先看看 |
+
+11–20 的开场直接复制 `scenario.md` 引文。保留 `$tsinghua-graduate-thesis`，在 shell 中用单引号防止变量展开。每个场景新开会话，同一场景的后续消息沿用原会话。先记录首轮是否给出具体发现或只询问文件，再看后续答复。场景 15 的修改稿在初始化时生成于观察者目录，第二轮再用 `supply` 放入工作区。
 
 使用 Node 24、Python 3.11+。离线测试不需要模型、账号、网络或本地论文。交互运行另需已配置的 `dsh`，可能产生模型费用。只有获得授权后才执行 `turn`。盲测也可将隔离的 Skill、初始材料与学生问题交给独立会话，按相同标准人工复核。只给被测会话工作目录和已安装的 Skill，不提供测试源码、场景答案、历史评测或评分表。运行日志、个人配置、缓存和生成物留在本地。
 
@@ -34,7 +40,7 @@ node evals/tsinghua-graduate-thesis/runner.mjs init 01-docx-messy-thesis \
 # 2. 发送一轮对话（首轮建立 session，后续自动 --session-id 续聊；默认盲视图，调试可加 --verbose）
 node evals/tsinghua-graduate-thesis/runner.mjs turn <run-dir> "<学生消息>" [--timeout <sec>] [--idle-timeout <sec>] [--verbose]
 
-# 3. 当被测明确问出口时，发放补充材料到 workspace/补充资料/（自动剥离“触发：”行）
+# 3. 被测明确索要或到达场景 15 的换稿轮次时，发放补充材料到 workspace/补充资料/（自动剥离“触发：”行）
 node evals/tsinghua-graduate-thesis/runner.mjs supply <run-dir> <unlockable相对路径> [--as <文件名>]
 
 # 4. 对话结束后汇总工程遥测、原件哈希完整性校验与单轮下钻
@@ -49,7 +55,7 @@ node evals/tsinghua-graduate-thesis/runner.mjs inspect <run-dir> [--turn <N>] [-
 
 ## 官方 ThuThesis v7.7.1 多页示例样本（可选）
 
-官方 `thuthesis-v7.7.1.zip` 仅下载并缓存于被 `.gitignore` 和 `.dockerignore` 忽略的 `.runs/cache/`，绝不提交进 Git。运行 `06-thuthesis-official-pdf-audit` 场景前先拉取并校验 SHA-256：
+官方 `thuthesis-v7.7.1.zip` 仅下载并缓存于被 `.gitignore` 和 `.dockerignore` 忽略的 `.runs/cache/`，绝不提交进 Git。运行场景 06、12、14 前先拉取并校验 SHA-256：
 
 ```sh
 python3 evals/tsinghua-graduate-thesis/fetch-thuthesis-sample.py --json

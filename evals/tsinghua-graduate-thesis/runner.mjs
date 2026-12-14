@@ -129,7 +129,7 @@ export function cmdInit(args, overrides = {}) {
   const rawSandboxBase = overrides.sandboxBaseDir ?? os.tmpdir();
   mkdirSync(rawSandboxBase, { recursive: true, mode: 0o700 });
   const sandboxBase = realpathSync(rawSandboxBase);
-  const sandboxRoot = path.join(sandboxBase, `thesis-eval-${runId}`);
+  const sandboxRoot = path.join(sandboxBase, `thesis-eval-${randomBytes(8).toString('hex')}`);
   const workspace = path.join(sandboxRoot, 'workspace');
   const skillsDir = path.join(sandboxRoot, 'skills');
 
@@ -149,6 +149,8 @@ export function cmdInit(args, overrides = {}) {
       workspace,
       '--repo-root',
       repoRoot,
+      '--unlockable-dir',
+      path.join(runDir, 'unlockable'),
     ];
     if (overrides.thuthesisCacheDir) {
       fixtureArgs.push('--thuthesis-cache-dir', overrides.thuthesisCacheDir);
@@ -363,7 +365,10 @@ export function cmdSupply(args, overrides = {}) {
   const metaPath = path.join(runDir, 'meta.json');
   const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
   const scenariosDir = overrides.scenariosDir ?? SCENARIOS_DIR;
-  const unlockableRoot = path.resolve(scenariosDir, meta.scenario, 'materials/unlockable');
+  const generated = path.join(runDir, 'unlockable');
+  const unlockableRoot = existsSync(generated)
+    ? path.resolve(generated)
+    : path.resolve(scenariosDir, meta.scenario, 'materials/unlockable');
   const sourcePath = path.resolve(unlockableRoot, relSource);
   if (sourcePath !== unlockableRoot && !sourcePath.startsWith(unlockableRoot + path.sep)) {
     throw new Error('Path traversal outside materials/unlockable is forbidden.');

@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 360da007e54c1a11eceb54ec8538049df80e534f
+lastReviewedCommit: 7f0dc055ec55892dcf990b6c09019fd3c7f03d72
 ---
 
 # Skills Development Runbook
@@ -137,9 +137,12 @@ fixture creation and isolation, supply handling, and offline event summaries.
 The `thesis-eval-fixtures` CI job runs this command separately because the
 repository Docker context excludes `evals`. It uses no model account. For
 independent assessments, follow the [observer guide](../../evals/tsinghua-graduate-thesis/OBSERVER.md).
-Keep the rubric and prior results outside the test workspace. Check hashes
-and actual artifacts after the conversation. Passing fixture tests alone
-does not establish agent behavior.
+Keep the rubric and prior results outside the test workspace. For first-pass
+changes, replay the same student message in scenarios 11–14, then check
+the short requests and follow-ups in 15–20. Release the revised manuscript
+only after the first reply in 15. Check hashes and actual artifacts after
+the conversation. Passing fixture tests alone does not establish agent
+behavior.
 
 Run representative script tests when a skill script changes.
 

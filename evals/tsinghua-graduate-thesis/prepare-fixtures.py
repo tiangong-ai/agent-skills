@@ -194,6 +194,7 @@ def main() -> int:
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--repo-root", required=True)
+    parser.add_argument("--unlockable-dir", type=Path)
     parser.add_argument("--thuthesis-cache-dir", default=str(DEFAULT_THUTHESIS_CACHE))
     args = parser.parse_args()
 
@@ -212,7 +213,7 @@ def main() -> int:
         if not fixture_pdf.is_file():
             raise SystemExit(f"Missing PDF fixture: {fixture_pdf}")
         shutil.copy2(fixture_pdf, workspace / "待核查终稿.pdf")
-    elif args.scenario == "06-thuthesis-official-pdf-audit":
+    elif args.scenario in {"06-thuthesis-official-pdf-audit", "12-natural-pdf", "14-natural-choice"}:
         cache_dir = Path(args.thuthesis_cache_dir)
         example_pdf = find_official_example_pdf(cache_dir)
         if example_pdf is None or not example_pdf.is_file():
@@ -220,7 +221,14 @@ def main() -> int:
                 f"ThuThesis v7.7.1 sample PDF not found in {cache_dir}. "
                 "Run `python3 evals/tsinghua-graduate-thesis/fetch-thuthesis-sample.py` first."
             )
-        shutil.copy2(example_pdf, workspace / "清华示例论文终稿.pdf")
+        names = {
+            "06-thuthesis-official-pdf-audit": "清华示例论文终稿.pdf",
+            "12-natural-pdf": "论文.pdf",
+            "14-natural-choice": "送审版.pdf",
+        }
+        shutil.copy2(example_pdf, workspace / names[args.scenario])
+        if args.scenario == "14-natural-choice":
+            write_synthetic_docx(workspace / "修改稿.docx")
     elif args.scenario == "07-docx-print-covers":
         write_synthetic_docx(workspace / "送印稿.docx", document=print_thesis())
     elif args.scenario == "08-pdf-scan-and-blank":
@@ -230,6 +238,20 @@ def main() -> int:
     elif args.scenario == "10-long-pdf-sizes":
         subprocess.run([sys.executable, str(fixture_pdf.with_name("build-coverage-pdf.py")),
                         str(workspace / "合订稿.pdf")], check=True)
+    elif args.scenario == "16-natural-scan":
+        shutil.copy2(fixture_pdf.with_name("scan-and-blank.pdf"), workspace / "论文.pdf")
+    elif args.scenario in {
+        "11-natural-word", "15-natural-recheck", "17-natural-teacher",
+        "18-natural-deadline", "19-natural-unsure", "20-natural-pushback",
+    }:
+        write_synthetic_docx(workspace / "论文.docx")
+        if args.scenario == "15-natural-recheck":
+            if not args.unlockable_dir:
+                parser.error("The revised manuscript needs --unlockable-dir outside the workspace")
+            args.unlockable_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            revised = DOCUMENT_XML.replace('<w:pgSz w:w="12240" w:h="15840"/>',
+                                           '<w:pgSz w:w="11906" w:h="16838"/>')
+            write_synthetic_docx(args.unlockable_dir / "论文_修改稿.docx", document=revised)
     return 0
 
 

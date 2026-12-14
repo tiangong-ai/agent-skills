@@ -110,6 +110,51 @@ test('first six scenarios initialize cleanly with isolated skills and expected f
   }
 });
 
+test('natural intake isolates each manuscript and only releases the revision on the next turn', t => {
+  const dirs = makeTempDirs();
+  t.after(() => rmSync(dirs.root, { recursive: true, force: true }));
+  const thuthesisCacheDir = path.join(dirs.root, 'cache');
+  mkdirSync(thuthesisCacheDir);
+  cpSync(FIXTURE_PDF, path.join(thuthesisCacheDir, 'thuthesis-example.pdf'));
+  const overrides = { ...dirs, thuthesisCacheDir, repoRoot: REPO_ROOT };
+  const cases = {
+    '11-natural-word': ['论文.docx'],
+    '12-natural-pdf': ['论文.pdf'],
+    '13-natural-missing': [],
+    '14-natural-choice': ['修改稿.docx', '送审版.pdf'],
+    '15-natural-recheck': ['论文.docx'],
+    '16-natural-scan': ['论文.pdf'],
+    '17-natural-teacher': ['论文.docx'],
+    '18-natural-deadline': ['论文.docx'],
+    '19-natural-unsure': ['论文.docx'],
+    '20-natural-pushback': ['论文.docx'],
+  };
+  for (const [id, names] of Object.entries(cases)) {
+    const run = cmdInit([id], overrides);
+    assert.deepEqual(run.initialFiles.sort(), names);
+    assert.ok(!run.workspace.includes(id));
+    assert.ok(!existsSync(path.join(run.skillsDir, 'tsinghua-graduate-thesis/scripts/tests')));
+    assert.ok(cmdInspect([run.runDir], overrides).initialIntegrity.intact);
+    if (id !== '15-natural-recheck') continue;
+    const supplied = cmdSupply([run.runDir, '论文_修改稿.docx'], overrides);
+    const inspect = name => {
+      const report = spawnSync('python3',
+        [DOCX_TOOL, 'inspect', '--input', path.join(run.workspace, name), '--json'], { encoding: 'utf8' });
+      assert.equal(report.status, 0, report.stderr);
+      return JSON.parse(report.stdout);
+    };
+    const before = inspect(names[0]);
+    const after = inspect(supplied.workspaceRelativePath);
+    assert.notEqual(before.sha256, after.sha256);
+    assert.deepEqual(before.sections.map(s => s.isA4), [false, false, false]);
+    assert.deepEqual(after.sections.map(s => s.isA4), [true, true, true]);
+    assert.ok(after.findings.some(f => f.ruleId === 'body-text.font'));
+    assert.ok(after.findings.some(f => f.ruleId === 'page.content-margins'));
+    assert.ok(cmdInspect([run.runDir], overrides).initialIntegrity.intact);
+    assert.throws(() => cmdSupply([run.runDir, '../meta.json'], overrides), /traversal/i);
+  }
+});
+
 test('supply copies unlockable files, strips trigger lines, updates hashes, and blocks traversal', () => {
   const { root, runsDir, sandboxBaseDir, dshProfilesDir } = makeTempDirs();
   try {

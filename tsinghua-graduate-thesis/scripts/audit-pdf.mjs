@@ -40,6 +40,7 @@ function usage() {
 Options:
   --candidate <path>  Renderer for no-text checks (repeatable)
   --output-mode <mode>  print or electronic, if known
+  --initial           Check metadata, page sizes and fonts without text or rendering
   --sizes-only        Check only page dimensions with pdfinfo
   --fonts-only        Inspect fonts without page text or rendering
   --pdfinfo <path>    Explicit pdfinfo executable
@@ -63,6 +64,7 @@ function parseArgs(argv) {
     pdftotext: null,
     candidates: [],
     outputMode: null,
+    initial: false,
     fontsOnly: false,
     sizesOnly: false,
     json: false,
@@ -70,6 +72,10 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help") return { help: true };
+    if (arg === "--initial") {
+      options.initial = true;
+      continue;
+    }
     if (arg === "--sizes-only") {
       options.sizesOnly = true;
       continue;
@@ -106,7 +112,7 @@ function parseArgs(argv) {
     }
     failUsage(`unknown option: ${arg}`);
   }
-  if (options.sizesOnly && options.fontsOnly) failUsage("Select only one scope");
+  if ([options.initial, options.sizesOnly, options.fontsOnly].filter(Boolean).length > 1) failUsage("Select only one scope");
   if (!options.input) failUsage("--input is required");
   return options;
 }
@@ -647,6 +653,14 @@ function formatHuman(payload) {
   if (payload.status !== "ok") {
     return `PDF audit tool environment error: ${payload.diagnostics.join("; ")}`;
   }
+  if (payload.scope === "initial") {
+    const { perPageChecked, pages, encrypted } = payload.pdfInfo;
+    return [
+      `Initial check only: page sizes checked: ${perPageChecked}/${pages}, encrypted: ${encrypted}`,
+      `Fonts: ${payload.fonts.total}, unembedded: ${payload.fonts.unembedded.length}`,
+      ...payload.findings.map(f => f.message),
+    ].join("\n");
+  }
   if (payload.scope === "sizes") {
     const { perPageChecked, pages } = payload.pdfInfo;
     return [`Page sizes checked: ${perPageChecked}/${pages}`, ...payload.findings.map(f => f.message)].join("\n");
@@ -697,7 +711,8 @@ function main() {
 
   const pdfinfoBin = options.fontsOnly ? null : findBinary(options.pdfinfo, "pdfinfo");
   const pdffontsBin = options.sizesOnly ? null : findBinary(options.pdffonts, "pdffonts");
-  const pdftotextBin = options.sizesOnly || options.fontsOnly ? null : findBinary(options.pdftotext, "pdftotext");
+  const scope = options.initial ? "initial" : options.sizesOnly ? "sizes" : options.fontsOnly ? "fonts" : "pdf";
+  const pdftotextBin = scope === "pdf" ? findBinary(options.pdftotext, "pdftotext") : null;
   if ((!options.fontsOnly && !pdfinfoBin) || (!options.sizesOnly && !pdffontsBin)) {
     const diagnostics = [];
     if (!options.fontsOnly && !pdfinfoBin) diagnostics.push("pdfinfo executable not found");
@@ -769,7 +784,7 @@ function main() {
   }
 
   const { fonts, parseComplete } = parsePdfFonts(fontsRes.stdout);
-  const pageMap = info ? analyzePageMap(pdftotextBin, input, info, fonts, options.candidates) : null;
+  const pageMap = scope === "pdf" ? analyzePageMap(pdftotextBin, input, info, fonts, options.candidates) : null;
   const { findings, recommendedCeiling } = buildFindings(info, fonts, pageMap, options.outputMode);
 
   if (!parseComplete) {
@@ -781,7 +796,7 @@ function main() {
     status: "ok",
     input,
     inputSha256,
-    scope: options.fontsOnly ? "fonts" : "pdf",
+    scope,
     outputMode: options.outputMode,
     bytes,
     tools: {
@@ -801,7 +816,7 @@ function main() {
       substituteFonts: fonts.filter((f) => SUBSTITUTE_FONT_PATTERN.test(f.name)).map((f) => f.name),
       preferredFonts: fonts.filter((f) => PREFERRED_FONT_PATTERN.test(f.name)).map((f) => f.name),
     },
-    recommendedCeiling: parseComplete ? recommendedCeiling : "unverified",
+    recommendedCeiling: scope === "pdf" && parseComplete ? recommendedCeiling : "unverified",
     findings,
   };
 

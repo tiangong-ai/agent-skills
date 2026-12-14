@@ -2,6 +2,10 @@
 
 原件只读。检查前后核对 SHA-256。对仅有的 PDF 不重打包、裁剪或直接修补。需要修改时告诉用户如何返回 Word 或 LaTeX 操作。
 
+## 初查
+
+用 `node "$SKILL_DIR/scripts/audit-pdf.mjs" --input "$pdf" --initial --json`。核对实际检查页数、纸张、加密和字体表。此命令不抽取正文、不渲染，不能判断页码、空白页或整体版式。若没有可解析字体，说明无法判断字体，按[视觉 QA](visual-qa.md)抽看少量页面再描述可见内容。只报告亲眼查看过的页，未明确用途时不建议直接删页。
+
 ## 专项检查
 
 仅查纸张尺寸时用 `audit-pdf.mjs --input "$pdf" --sizes-only --json`。核对 `perPageChecked/pages`、`sizesComplete`、`nonA4Pages` 和 `landscapePages`，不读取页面文字或渲染。

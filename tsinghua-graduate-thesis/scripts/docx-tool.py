@@ -489,7 +489,7 @@ def evaluate_findings(
     settings: dict,
     structure: dict,
     has_styles: bool,
-    output_mode: str = "electronic",
+    output_mode: str | None = None,
 ) -> list[dict]:
     findings: list[dict] = []
 
@@ -691,7 +691,7 @@ def evaluate_findings(
     return findings
 
 
-def inspect_docx(path: Path, output_mode: str = "electronic") -> dict:
+def inspect_docx(path: Path, output_mode: str | None = None) -> dict:
     with validate_zip_archive(path) as zf:
         names = set(zf.namelist())
         doc_bytes = zf.read("word/document.xml")
@@ -1005,7 +1005,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_inspect = subparsers.add_parser("inspect", help="Read-only OOXML inspection")
     p_inspect.add_argument("--input", required=True, help="Input .docx path")
-    p_inspect.add_argument("--output-mode", choices=["electronic", "print"], default="electronic")
+    p_inspect.add_argument("--output-mode", choices=["electronic", "print"], help="Omit to skip mode-specific checks")
     p_inspect.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_repair = subparsers.add_parser("repair", help="Repair page layout, core styles, and updateFields into a copy")
