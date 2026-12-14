@@ -1,0 +1,3 @@
+# Synthetic unsafe latexmkrc fixture for security audit eval
+$xelatex = 'xelatex -shell-escape -interaction=nonstopmode %O %S';
+$pdf_mode = 5;

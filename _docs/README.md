@@ -13,7 +13,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - _docs/**
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
+lastReviewedCommit: e185c9865d70fa8144ed8897098485ad6b1507dd
 ---
 
 # Skills Documentation
@@ -31,6 +31,8 @@ This directory contains the repo-local source documents governed by docpact.
   `_docs/**`.
 
 The web acquisition job runs the HTTP and Chromium fixture suites on Node 24. The development runbook gives the local command.
+The `thesis-eval-fixtures` job verifies the offline scenario runner and test inputs.
+See the [thesis evaluation guide](../evals/tsinghua-graduate-thesis/README.md) for independent student trials.
 
 ## Current Documents
 
