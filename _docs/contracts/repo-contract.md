@@ -18,7 +18,7 @@ checkPaths:
   - scripts/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
+lastReviewedCommit: 5cd54e30d377aa1cdc81631c8eaa90100669d896
 ---
 
 # Skills Repository Contract
@@ -116,6 +116,9 @@ assets, generated `agents/**` files, or marketplace metadata require review of:
   macros and unsafe ZIP paths at every entry point, and preserve input files
   read-only. Change page layouts only for confirmed section roles. Distinguish
   missing text from confirmed blank pages and disclose incomplete coverage.
+  Only synthetic inputs, reviewed scenarios and evaluation code belong in
+  `evals/tsinghua-graduate-thesis`. Keep session logs, downloads and local
+  profiles out of Git and the repository Docker context.
 - Regenerate or update agent config files when the skill workflow requires it.
 - Run Auto Research red/green cycles in separate clean runtime containers;
   valid Docker build layers may be reused iteratively, while PR and release

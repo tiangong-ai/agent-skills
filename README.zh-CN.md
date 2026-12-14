@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
+lastReviewedCommit: 5cd54e30d377aa1cdc81631c8eaa90100669d896
 ---
 
 # 天工 AI Skills

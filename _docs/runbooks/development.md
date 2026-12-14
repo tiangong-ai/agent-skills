@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 2e31d8169212eef662bee7f262fe48541be7aea3
+lastReviewedCommit: 5cd54e30d377aa1cdc81631c8eaa90100669d896
 ---
 
 # Skills Development Runbook
@@ -131,6 +131,15 @@ The thesis suite also runs `safety-and-coverage.test.mjs`. Its synthetic
 `scan-and-blank.pdf` can be reproduced with
 `python3 tsinghua-graduate-thesis/scripts/tests/fixtures/build-coverage-pdf.py`.
 The installed workflow has no dependency on the test directory.
+
+Run `node --test evals/tsinghua-graduate-thesis/runner.test.mjs` to check
+fixture creation and isolation, supply handling, and offline event summaries.
+The `thesis-eval-fixtures` CI job runs this command separately because the
+repository Docker context excludes `evals`. It uses no model account. For
+independent assessments, follow the [observer guide](../../evals/tsinghua-graduate-thesis/OBSERVER.md).
+Keep the rubric and prior results outside the test workspace. Check hashes
+and actual artifacts after the conversation. Passing fixture tests alone
+does not establish agent behavior.
 
 Run representative script tests when a skill script changes.
 

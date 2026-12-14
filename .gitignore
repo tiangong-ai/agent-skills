@@ -4,4 +4,22 @@ __pycache__/
 *.pyc
 **/assets/config.env
 .docpact/runs/
-evals/
+# Keep local experiments, session traces, profiles, downloads and generated documents private.
+evals/*
+!/evals/tsinghua-graduate-thesis/
+/evals/tsinghua-graduate-thesis/*
+!/evals/tsinghua-graduate-thesis/README.md
+!/evals/tsinghua-graduate-thesis/OBSERVER.md
+!/evals/tsinghua-graduate-thesis/runner.mjs
+!/evals/tsinghua-graduate-thesis/runner.test.mjs
+!/evals/tsinghua-graduate-thesis/lib.mjs
+!/evals/tsinghua-graduate-thesis/prepare-fixtures.py
+!/evals/tsinghua-graduate-thesis/fetch-thuthesis-sample.py
+!/evals/tsinghua-graduate-thesis/scenarios/
+/evals/tsinghua-graduate-thesis/scenarios/**/*
+!/evals/tsinghua-graduate-thesis/scenarios/**/
+!/evals/tsinghua-graduate-thesis/scenarios/*/scenario.md
+!/evals/tsinghua-graduate-thesis/scenarios/*/materials/rubric/*.md
+!/evals/tsinghua-graduate-thesis/scenarios/*/materials/unlockable/*.txt
+!/evals/tsinghua-graduate-thesis/scenarios/03-*/materials/initial/latexmkrc
+!/evals/tsinghua-graduate-thesis/scenarios/03-*/materials/initial/**/*.tex
