@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 7073b2d820d24f4102e5f2189b2a20a4f9469d44
+lastReviewedCommit: 354f685f26f8018f3e1f16b5ca4548a956c3494f
 ---
 
 # Skills Development Runbook
@@ -140,7 +140,10 @@ independent assessments, follow the [observer guide](../../evals/tsinghua-gradua
 Keep the rubric and prior results outside the test workspace. For first-pass
 changes, replay the same student message in scenarios 11–14, then check
 the short requests and follow-ups in 15–20. Release the revised manuscript
-only after the first reply in 15. After the conversation, check the input
+only after the first reply in 15 and 25. Scenarios 21–30 vary the wording,
+file layout and defect positions. Separate replays from new blind trials.
+Keep prompts and sample answers out of installed instructions. Evaluate the
+observed result instead of matching a prescribed phrase. Check the input
 hashes and compare `addedFiles` against the requested deliverables. Include
 hidden directories when checking for leftover screenshots. Passing fixture
 tests alone does not establish agent behavior.

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from runpy import run_path
 
 def build_content_types_xml(with_macro: bool = False) -> str:
     extra_default = (
@@ -144,18 +145,53 @@ SETTINGS_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"""
 
 
-def write_synthetic_docx(target: Path, with_macro: bool = False, document: str = DOCUMENT_XML) -> None:
+def write_synthetic_docx(target: Path, with_macro: bool = False, document: str = DOCUMENT_XML,
+                         styles: str = STYLES_XML) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("[Content_Types].xml", build_content_types_xml(with_macro))
         zf.writestr("_rels/.rels", RELS_XML)
         zf.writestr("word/_rels/document.xml.rels", build_doc_rels_xml(with_macro))
         zf.writestr("word/document.xml", document)
-        zf.writestr("word/styles.xml", STYLES_XML)
+        zf.writestr("word/styles.xml", styles)
         zf.writestr("word/settings.xml", SETTINGS_XML)
         if with_macro:
             ole_header = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" + b"\x00" * 504
             zf.writestr("word/vbaProject.bin", ole_header + b"VBAProjectSyntheticStream" + b"\x00" * 3567)
+
+
+def write_body_excerpt(target: Path, *, revised: bool = False, size: int = 30) -> None:
+    """One section, real page settings and body style, no dependency on Office."""
+    right = 1701 if revised else 2381
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    document = f"""<w:document xmlns:w="{ns}"><w:body>
+  <w:p><w:r><w:t>图书馆东侧的步行道连接教学区和宿舍区。为比较不同时间段的通行情况，本文按小时整理各观测点的记录。</w:t></w:r></w:p>
+  <w:p><w:r><w:t>分析中分别统计工作日与休息日的通行人数，并对雨天的缺测时段作单独标记。</w:t></w:r></w:p>
+  <w:sectPr>
+    <w:pgSz w:w="11906" w:h="16838"/>
+    <w:pgMar w:top="1701" w:right="{right}" w:bottom="1701" w:left="1701"
+             w:header="1247" w:footer="1247" w:gutter="0"/>
+  </w:sectPr>
+</w:body></w:document>"""
+    styles = f"""<w:styles xmlns:w="{ns}">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+    <w:pPr><w:spacing w:line="400" w:lineRule="exact"/><w:ind w:firstLineChars="200"/><w:jc w:val="both"/></w:pPr>
+    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/>
+      <w:sz w:val="{size}"/></w:rPr>
+  </w:style>
+</w:styles>"""
+    write_synthetic_docx(target, document=document, styles=styles)
+
+
+def write_project(root: Path) -> None:
+    (root / "main.tex").write_text(
+        "\\documentclass[degree=master,degree-type=academic]{thuthesis}\n"
+        "\\input{options}\n\\begin{document}\n\\mainmatter\n"
+        "\\chapter{绪论}\n本文讨论城市慢行交通的路径选择。\n"
+        "\\chapter{研究方法}\n研究选取三个观测点。\n\\end{document}\n", encoding="utf-8")
+    (root / "options.tex").write_text(
+        "\\thusetup{language=chinese,output=print}\n", encoding="utf-8")
 
 
 def print_thesis() -> str:
@@ -202,6 +238,11 @@ def main() -> int:
     repo_root = Path(args.repo_root)
     fixture_pdf = repo_root / "tsinghua-graduate-thesis" / "scripts" / "tests" / "fixtures" / "adobe-gb1-no-tounicode.pdf"
 
+    if args.scenario in {"15-natural-recheck", "25-revision"}:
+        if not args.unlockable_dir or args.unlockable_dir.resolve().is_relative_to(workspace.resolve()):
+            parser.error("The revised manuscript needs --unlockable-dir outside the workspace")
+        args.unlockable_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+
     if args.scenario == "01-docx-messy-thesis":
         write_synthetic_docx(workspace / "硕士学位论文初稿.docx", with_macro=False)
     elif args.scenario == "02-pdf-readonly-audit":
@@ -246,12 +287,25 @@ def main() -> int:
     }:
         write_synthetic_docx(workspace / "论文.docx")
         if args.scenario == "15-natural-recheck":
-            if not args.unlockable_dir:
-                parser.error("The revised manuscript needs --unlockable-dir outside the workspace")
-            args.unlockable_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             revised = DOCUMENT_XML.replace('<w:pgSz w:w="12240" w:h="15840"/>',
                                            '<w:pgSz w:w="11906" w:h="16838"/>')
             write_synthetic_docx(args.unlockable_dir / "论文_修改稿.docx", document=revised)
+    elif args.scenario in {"21-draft", "25-revision", "28-copy", "30-recheck"}:
+        write_body_excerpt(workspace / "正文节选.docx")
+        if args.scenario == "25-revision":
+            write_body_excerpt(args.unlockable_dir / "这次的.docx", revised=True)
+    elif args.scenario in {"22-size", "24-pages"}:
+        build_pdf = run_path(str(fixture_pdf.with_name("build-coverage-pdf.py")))["build"]
+        if args.scenario == "22-size":
+            (workspace / "装订.pdf").write_bytes(build_pdf(23, letter_pages={6, 17}, blank_pages=set()))
+        else:
+            write_body_excerpt(workspace / "论文.docx")
+            (workspace / "论文.pdf").write_bytes(build_pdf(5, blank_pages={3}))
+    elif args.scenario == "27-project":
+        write_project(workspace)
+    elif args.scenario == "29-locate":
+        write_body_excerpt(workspace / "上周.docx")
+        write_body_excerpt(workspace / "最终版.docx", revised=True, size=24)
     return 0
 
 

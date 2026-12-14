@@ -354,3 +354,60 @@ test('specialized scenarios 07–10 expose only the requested file and installed
     assert.equal(cmdInspect([run.runDir]).initialIntegrity.intact, true);
   }
 });
+
+test('new student conversations use separate files, hidden answers and a genuinely different revision', t => {
+  const dirs = makeTempDirs();
+  t.after(() => rmSync(dirs.root, { recursive: true, force: true }));
+  const cases = {
+    '21-draft': ['正文节选.docx'],
+    '22-size': ['装订.pdf'],
+    '23-absent': [],
+    '24-pages': ['论文.docx', '论文.pdf'],
+    '25-revision': ['正文节选.docx'],
+    '26-citation': [],
+    '27-project': ['main.tex', 'options.tex'],
+    '28-copy': ['正文节选.docx'],
+    '29-locate': ['上周.docx', '最终版.docx'],
+    '30-recheck': ['正文节选.docx'],
+  };
+  const prompts = new Set();
+  for (const [id, names] of Object.entries(cases)) {
+    const run = cmdInit([id], dirs);
+    assert.deepEqual(run.initialFiles.sort(), names.sort());
+    assert.ok(!run.workspace.includes(id));
+    assert.deepEqual(cmdInspect([run.runDir]).addedFiles, []);
+    const scenario = path.join(TEST_DIR, 'scenarios', id);
+    const lines = readFileSync(path.join(scenario, 'scenario.md'), 'utf8').split('\n');
+    const messages = lines.filter(line => line.startsWith('> '));
+    const meta = JSON.parse(readFileSync(path.join(run.runDir, 'meta.json')));
+    assert.equal(messages.length, meta.maxTurns);
+    assert.ok(!prompts.has(messages[0]));
+    prompts.add(messages[0]);
+    assert.ok(existsSync(path.join(scenario, 'materials/rubric/01_评估要点.md')));
+    if (id === '22-size' || id === '24-pages') {
+      // Read only the known, uncompressed synthetic fixture layout. CI needs no PDF tools.
+      const pdf = readFileSync(path.join(run.workspace, names.find(n => n.endsWith('.pdf'))), 'latin1');
+      const pages = pdf.split('\n').filter(line => line.startsWith('<< /Type /Page '));
+      const matching = fragment => pages.flatMap((line, i) => line.includes(fragment) ? [i + 1] : []);
+      assert.equal(pages.length, id === '22-size' ? 23 : 5);
+      assert.deepEqual(matching('612 792'), id === '22-size' ? [6, 17] : []);
+      assert.deepEqual(matching('/Contents 5 0 R'), id === '24-pages' ? [3] : []);
+    }
+    if (id !== '25-revision') continue;
+    const inspect = name => {
+      const result = spawnSync('python3', [DOCX_TOOL, 'inspect', '--input', path.join(run.workspace, name), '--json'],
+        { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const before = inspect(names[0]);
+    const sent = cmdSupply([run.runDir, '这次的.docx']);
+    const after = inspect(sent.workspaceRelativePath);
+    assert.equal(before.sections[0].marginsCm.right, 4.2);
+    assert.equal(after.sections[0].marginsCm.right, 3);
+    assert.equal(after.styles.Normal.sizePt, 15);
+    assert.deepEqual(before.styles, after.styles);
+    assert.ok(after.sections[0].isA4 && before.sections[0].isA4);
+    assert.deepEqual(cmdInspect([run.runDir]).addedFiles, []);
+  }
+});
