@@ -7,4 +7,3 @@ dist
 build
 coverage
 *.log
-evals

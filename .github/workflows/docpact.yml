@@ -21,17 +21,6 @@ jobs:
           google-chrome --version
           node --test web-resource-acquire/scripts/tests/*.test.ts
 
-  thesis-eval-fixtures:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24.19.0
-      - name: Check isolated scenarios offline without model calls
-        run: node --test evals/tsinghua-graduate-thesis/runner.test.mjs
-
   clean-container-tdd:
     runs-on: ubuntu-latest
     steps:

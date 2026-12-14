@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 354f685f26f8018f3e1f16b5ca4548a956c3494f
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # Tiangong AI Skills
@@ -116,17 +116,10 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-auto-research --skill tiangong-kb-sci-search
   ```
-- Install the Tsinghua graduate thesis workflow (LaTeX, Word `.docx`, and PDF audit):
+- Install the Tsinghua graduate thesis skill for LaTeX and Word formatting, copy repairs, and read-only PDF reviews:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
-  Attach one manuscript and ask “Can you check the formatting?” for a read-only
-  first pass. If no file is available, the assistant asks for one. If there
-  are multiple candidates, it asks which one to check. You can also ask
-  a single question or limit the scope. The reply focuses on findings and
-  next steps. Ask for the technical record if needed.
-  The helpers use Node.js 24, Python 3.11+ for Word and Poppler for PDFs.
-  LibreOffice is optional for a local preview. Word repairs create a separate copy.
 - Install the Tiangong KB ingest workflow:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest

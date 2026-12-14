@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 354f685f26f8018f3e1f16b5ca4548a956c3494f
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # Skills Development Runbook
@@ -131,22 +131,6 @@ The thesis suite also runs `safety-and-coverage.test.mjs`. Its synthetic
 `scan-and-blank.pdf` can be reproduced with
 `python3 tsinghua-graduate-thesis/scripts/tests/fixtures/build-coverage-pdf.py`.
 The installed workflow has no dependency on the test directory.
-
-Run `node --test evals/tsinghua-graduate-thesis/runner.test.mjs` to check
-fixture creation and isolation, supply handling, and offline event summaries.
-The `thesis-eval-fixtures` CI job runs this command separately because the
-repository Docker context excludes `evals`. It uses no model account. For
-independent assessments, follow the [observer guide](../../evals/tsinghua-graduate-thesis/OBSERVER.md).
-Keep the rubric and prior results outside the test workspace. For first-pass
-changes, replay the same student message in scenarios 11–14, then check
-the short requests and follow-ups in 15–20. Release the revised manuscript
-only after the first reply in 15 and 25. Scenarios 21–30 vary the wording,
-file layout and defect positions. Separate replays from new blind trials.
-Keep prompts and sample answers out of installed instructions. Evaluate the
-observed result instead of matching a prescribed phrase. Check the input
-hashes and compare `addedFiles` against the requested deliverables. Include
-hidden directories when checking for leftover screenshots. Passing fixture
-tests alone does not establish agent behavior.
 
 Run representative script tests when a skill script changes.
 

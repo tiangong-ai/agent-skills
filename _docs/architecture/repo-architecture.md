@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 354f685f26f8018f3e1f16b5ca4548a956c3494f
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # Skills Repository Architecture
@@ -194,11 +194,6 @@ Page-size coverage is independent of text
 sampling. `scripts/review-report.mjs` records scoped evidence and gaps without
 assigning a submission verdict. Real Adobe-GB1 and raster/blank PDF fixtures
 exercise these boundaries in the isolated container.
-
-The repository-only `evals/tsinghua-graduate-thesis` scenarios exercise
-student interactions. The default runner stages the skill separately from
-the student workspace and omits the test directory. Only the observer sees
-rubrics, unreleased materials and run traces.
 
 `web-resource-acquire` uses the Node HTTP(S) client for checked connections.
 Each redirect receives a fresh address check and custom headers stay on their

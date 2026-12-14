@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: 354f685f26f8018f3e1f16b5ca4548a956c3494f
+lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
 ---
 
 # 天工 AI Skills
@@ -103,12 +103,10 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-auto-research --skill tiangong-kb-sci-search
   ```
-- 安装清华研究生学位论文工作流（支持 LaTeX、Word `.docx` 与 PDF 只读审计）:
+- 安装清华研究生学位论文技能（支持 LaTeX 和 Word 格式检查、副本修复及 PDF 只读检查）：
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
-  附上论文，说“帮我看看格式有没有问题”就能先做只读初查。没有文件时只需补发论文，有多份候选时只需选一份。也可直接问格式数值或指定只查字体、纸张尺寸。默认说明发现和改法，需要留档时可索取检查依据。
-  脚本使用 Node.js 24，Word 处理需要 Python 3.11+，PDF 检查需要 Poppler。修复仅生成副本，可选用 LibreOffice 导出预览。
 - 安装天工 KB 导入工作流:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-kb-ingest

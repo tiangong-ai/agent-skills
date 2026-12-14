@@ -1,7 +1,7 @@
 version: 1
 layout: repo
 lastReviewedAt: "2026-12-14"
-lastReviewedCommit: "354f685f26f8018f3e1f16b5ca4548a956c3494f"
+lastReviewedCommit: "e9a267c1c53b4359ab6351523fc40187a33d8e78"
 
 repo:
   id: skills
@@ -22,7 +22,6 @@ routing:
         - .dockerignore
         - Dockerfile.clean-test
         - scripts/**
-        - evals/tsinghua-graduate-thesis/**
         - _docs/**
         - README.md
         - README.zh-CN.md
@@ -60,7 +59,6 @@ coverage:
     - .dockerignore
     - Dockerfile.clean-test
     - scripts/**
-    - evals/tsinghua-graduate-thesis/**
     - _docs/**
     - .claude-plugin/**
     - "*/SKILL.md"
@@ -74,8 +72,6 @@ coverage:
   exclude:
     - .git/**
     - .docpact/runs/**
-    - evals/tsinghua-graduate-thesis/.runs/**
-    - evals/tsinghua-graduate-thesis/FINDINGS.md
     - node_modules/**
     - dist/**
     - build/**
@@ -121,8 +117,6 @@ rules:
         kind: clean-container-image
       - path: scripts/**
         kind: repository-validation-script
-      - path: evals/tsinghua-graduate-thesis/**
-        kind: thesis-evaluation
       - path: _docs/**
         kind: governed-docs
       - path: README.md
