@@ -27,3 +27,5 @@ python3 -m unittest discover -s tiangong-kb-ingest/scripts/tests -v
 bash tiangong-kb-sci-search/scripts/test-sci-search.sh
 bash tiangong-kb-report-search/scripts/test-report-search.sh
 bash tiangong-kb-patent-search/scripts/test-patent-search.sh
+
+python3 -m unittest discover -s tiangong-research-data-audit/scripts/tests -v

@@ -1,0 +1,10 @@
+item_id,use_id,source_id,upstream_id,dimension,target,requirement_basis,observed,version_locator,source_quality_evidence,fit,condition_or_gap,effect_on_claim,next_evidence
+,,,,可靠性与溯源,,,,,,,,,
+,,,,定义与总体,,,,,,,,,
+,,,,时间,,,,,,,,,
+,,,,地理,,,,,,,,,
+,,,,技术,,,,,,,,,
+,,,,方法与边界,,,,,,,,,
+,,,,完整性,,,,,,,,,
+,,,,精度与不确定性,,,,,,,,,
+,,,,一致性,,,,,,,,,
