@@ -8,6 +8,13 @@ on:
   workflow_dispatch:
 
 jobs:
+  research-data-forensics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh tiangong-research-data-audit/scripts/forensic_tests/run.sh --cold-build
+
   web-resource-acquire:
     runs-on: ubuntu-latest
     timeout-minutes: 12

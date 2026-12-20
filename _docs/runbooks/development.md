@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: eba32a06e9d579d4c8ab99ce47602b618ea5de5a
+lastReviewedCommit: af70fc1243d0968c29f2d4736d98667aca03bf25
 ---
 
 # Skills Development Runbook
@@ -75,6 +75,14 @@ declared `requiredFeatures`; they do not compare package versions or digests. Us
 the resulting repository artifact is not installed with each Skill.
 
 ## Validation
+
+For changes to the optional image and spectrum tools, run
+`sh tiangong-research-data-audit/scripts/forensic_tests/run.sh`. Use
+`--cold-build` for the PR or for dependency or Docker changes. This separate
+CPU test image installs only hash-locked wheels. Tests run offline in a new
+read-only container with a temporary scratch directory. Keep original papers
+and external corpora outside the repository. See the [validation protocol](../../tiangong-research-data-audit/references/forensic-validation.md)
+for the case selection, controls and benchmark limits.
 
 For Research Data Audit, run
 `python3 -m unittest discover -s tiangong-research-data-audit/scripts/tests -v`.
