@@ -2,15 +2,19 @@
 
 ## 只读检查
 
-旧版 `.doc` 请学生另存为 `.docx`。对 `.docx` 先运行以下检查，脚本会校验压缩包路径、大小和宏，并返回原件哈希。
+旧版 `.doc` 请学生另存为 `.docx`。对 `.docx` 用以下命令初查。脚本会校验压缩包路径、大小和宏，并返回原件哈希。
 
 ```bash
-python3 "$SKILL_DIR/scripts/docx-tool.py" inspect --input "$docx" --json
+python3 "$SKILL_DIR/scripts/docx-tool.py" inspect --input "$docx" --initial --json
 ```
 
 遇到宏或宏声明就停止检查、转换和修复。不要解包删除宏或改后缀。请学生在可信环境中保持宏禁用，另存为无宏 Word 文档后再提供。
 
-初查先看各节的纸张、边距和正文样式。能据此说明影响和改法时直接答复。只有现象仍解释不清，才检查相关标题、段落或页面，不逐项遍历整篇论文。用途明确时才加 `--output-mode print` 或 `--output-mode electronic`。奇偶分节可能产生留白，实际分页需看导出结果。
+初查只读各节纸张、边距和可辨认的正文段落。按实际使用的段落样式、继承关系、字符样式和直接格式判断字号与行距。混用字号、无法识别的自定义样式和嵌套内容可能不在内。段落数是本次识别的数量。节号与章号分别表示 Word 分节和文稿结构，无法对应章节时沿用节号。
+
+## 需要更多证据时
+
+只有专项检查、完整审查或修复需要完整清单时，才去掉 `--initial`。用途明确时可加 `--output-mode print` 或 `--output-mode electronic`。奇偶分节可能产生留白，实际分页需看导出结果。
 
 字号使用样式的实际磅值 `sizePt`。名称 `sizeNameZh` 按 Word 半磅值与[清单](format-requirements.json)中的字号表精确匹配。没有对应名称时只报磅值。
 

@@ -40,6 +40,7 @@ function usage() {
 Options:
   --candidate <path>  Renderer for no-text checks (repeatable)
   --output-mode <mode>  print or electronic, if known
+  --summary           Compact JSON for initial, sizes-only or fonts-only (defaults to initial)
   --initial           Check metadata, page sizes and fonts without text or rendering
   --sizes-only        Check only page dimensions with pdfinfo
   --fonts-only        Inspect fonts without page text or rendering
@@ -65,6 +66,7 @@ function parseArgs(argv) {
     candidates: [],
     outputMode: null,
     initial: false,
+    summary: false,
     fontsOnly: false,
     sizesOnly: false,
     json: false,
@@ -72,6 +74,10 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help") return { help: true };
+    if (arg === "--summary") {
+      options.summary = true;
+      continue;
+    }
     if (arg === "--initial") {
       options.initial = true;
       continue;
@@ -113,6 +119,7 @@ function parseArgs(argv) {
     failUsage(`unknown option: ${arg}`);
   }
   if ([options.initial, options.sizesOnly, options.fontsOnly].filter(Boolean).length > 1) failUsage("Select only one scope");
+  if (options.summary && !options.sizesOnly && !options.fontsOnly) options.initial = true;
   if (!options.input) failUsage("--input is required");
   return options;
 }
@@ -649,6 +656,52 @@ function buildFindings(info, fonts, pageMap, outputMode) {
   return { findings, recommendedCeiling };
 }
 
+// Keep the full audit JSON stable for review-report and its other consumers.
+function initialSummary({ scope, inputSha256, pdfInfo, fonts }) {
+  const checked = [];
+  const findings = [];
+  const limits = [];
+  if (pdfInfo) {
+    const { pages, perPageChecked, sizesComplete, nonA4Pages, encrypted } = pdfInfo;
+    checked.push(`纸张尺寸 ${perPageChecked}/${pages ?? "未知"} 页`);
+    if (!sizesComplete) limits.push("未取得全部页面尺寸");
+    for (const page of nonA4Pages) {
+      findings.push({
+        item: "纸张尺寸", location: `PDF 第 ${page.page} 页`,
+        actual: `${page.widthPt} × ${page.heightPt} pt (${page.label ?? "非 A4"})`,
+        expected: "A4", action: "在源稿中核对此页纸张，导出后复查。",
+      });
+    }
+    if (scope === "initial") {
+      if (encrypted === true) findings.push({
+        item: "加密状态", location: "整份 PDF", actual: "已加密",
+        expected: "提交稿不加密", action: "若为提交稿，请从源文件导出未加密版本。",
+      });
+      if (encrypted == null) limits.push("未能确认加密状态");
+      else checked.push("加密状态");
+    }
+  }
+  if (fonts) {
+    checked.push(`字体表 ${fonts.total} 项`);
+    if (!fonts.parseComplete || !fonts.total) limits.push("字体表不完整或为空，不能判断全部字体");
+    if (fonts.unembedded.length) findings.push({
+      item: "字体嵌入", location: "整份 PDF",
+      actual: `${fonts.unembedded.length} 种未嵌入`, expected: "嵌入字体",
+      action: "在源稿中选用允许嵌入的字体，重新导出。",
+    });
+    if (fonts.noToUnicode.length) limits.push("部分字体缺少文字映射，可能影响复制或检索，不能据此判断缺字");
+  }
+  return {
+    schemaVersion: 1, status: "ok", scope, format: "pdf", inputSha256, checked,
+    findings: findings.slice(0, 10), omitted: Math.max(0, findings.length - 10), limits,
+  };
+}
+
+function printResult(payload, options) {
+  if (options.summary) console.log(JSON.stringify(initialSummary(payload)));
+  else console.log(options.json ? JSON.stringify(payload, null, 2) : formatHuman(payload));
+}
+
 function formatHuman(payload) {
   if (payload.status !== "ok") {
     return `PDF audit tool environment error: ${payload.diagnostics.join("; ")}`;
@@ -762,7 +815,7 @@ function main() {
       tools: { pdfinfo: pdfinfoBin }, fonts: null, pageMap: null,
       findings: dimensionFindings(info),
     };
-    console.log(options.json ? JSON.stringify(payload, null, 2) : formatHuman(payload));
+    printResult(payload, options);
     return 0;
   }
   const fontsRes = spawnSync(pdffontsBin, [input], {
@@ -820,7 +873,7 @@ function main() {
     findings,
   };
 
-  console.log(options.json ? JSON.stringify(payload, null, 2) : formatHuman(payload));
+  printResult(payload, options);
   return 0;
 }
 

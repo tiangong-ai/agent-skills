@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import io
 import stat
@@ -692,7 +693,202 @@ def evaluate_findings(
     return findings
 
 
-def inspect_docx(path: Path, output_mode: str | None = None) -> dict:
+# A first pass measures settings actually used in paragraphs. The full inventory
+# also describes unused styles, and is deliberately separate from this view.
+CHAPTER = re.compile(r"^(第\s*[零〇一二三四五六七八九十百千万\d]+\s*章|chapter\s+\w+\b)", re.I)
+BODY_STYLE = re.compile(r"^(?:(?:论文|学位论文)?正文(?:段落|文本)?|normal|body(?:\s*text)?|text body)\s*\d*$", re.I)
+
+
+def section_paragraphs(root):
+    paragraphs = []
+    for el in root.find(w_tag("body")):
+        if el.tag == w_tag("p"):
+            paragraphs.append(el)
+            if el.find(f"{w_tag('pPr')}/{w_tag('sectPr')}") is not None:
+                yield paragraphs
+                paragraphs = []
+        elif el.tag == w_tag("sectPr"):
+            yield paragraphs
+            paragraphs = []
+    if paragraphs:
+        yield paragraphs
+
+
+class BodyStyles:
+    """Resolve a small, explicit subset of Word paragraph and character properties."""
+
+    def __init__(self, root):
+        self.styles = {}
+        self.default = None
+        self.defaults = None
+        if root is not None:
+            self.defaults = root.find(w_tag("docDefaults"))
+            for style in root.findall(w_tag("style")):
+                key = w_attr(style, "styleId")
+                if not key:
+                    continue
+                self.styles[key] = style
+                if w_attr(style, "type") == "paragraph" and w_attr(style, "default") in ("1", "true", "on"):
+                    self.default = key
+        if not self.default and "Normal" in self.styles:
+            self.default = "Normal"
+
+    def chain(self, key):
+        seen = set()
+        while key and key not in seen:
+            seen.add(key)
+            style = self.styles.get(key)
+            if style is None:
+                break
+            yield style
+            key = w_attr(style.find(w_tag("basedOn")), "val")
+
+    @staticmethod
+    def properties(layers, path, attr="val"):
+        for layer in layers:
+            value = w_attr(layer.find(path), attr)
+            if value is not None:
+                return value
+        return None
+
+    def paragraph(self, p):
+        key = self.properties([p], f"{w_tag('pPr')}/{w_tag('pStyle')}") or self.default
+        chain = list(self.chain(key))
+        name = (w_attr(chain[0].find(w_tag("name")), "val") if chain else None) or key or ""
+        outline = self.properties([p, *chain], f"{w_tag('pPr')}/{w_tag('outlineLvl')}")
+        heading = outline not in (None, "9") or re.match(r"^(heading|标题)\s*\d", name, re.I)
+        return chain, name, heading
+
+    def value(self, chain, group, prop, attr="val"):
+        suffix = f"{w_tag(group)}/{w_tag(prop)}"
+        val = self.properties(chain, suffix, attr)
+        if val is None and self.defaults is not None:
+            val = w_attr(self.defaults.find(f"{w_tag(group + 'Default')}/{suffix}"), attr)
+        return val
+
+    def measure(self, p, chain):
+        # A mixed paragraph (indices, inline emphasis, etc.) is not a uniform size.
+        sizes = set()
+        for run in p.iter(w_tag("r")):
+            if not any((t.text or "").strip() for t in run.findall(w_tag("t"))):
+                continue
+            char_style = self.properties([run], f"{w_tag('rPr')}/{w_tag('rStyle')}")
+            layers = [run, *self.chain(char_style), *chain]
+            sizes.add(to_int(self.value(layers, "rPr", "sz")))
+        size = next(iter(sizes)) if len(sizes) == 1 else None
+        line = to_int(self.value([p, *chain], "pPr", "spacing", "line"))
+        rule = self.value([p, *chain], "pPr", "spacing", "lineRule")
+        return size, line, rule
+
+
+def initial_word(path, doc_root, styles_root, sections):
+    styles = BodyStyles(styles_root)
+    layout = PRESET_SPECS["content-a4"]
+    normal = STYLE_SPECS["Normal"]
+    findings, limits = [], []
+    sizes, lines = Counter(), Counter()
+    measured, unresolved = 0, 0
+    chapter = ""
+    in_body = True
+    line_count = 0
+
+    def add(location, item, actual, expected, action):
+        findings.append(dict(location=location, item=item, actual=actual, expected=expected, action=action))
+
+    for index, paras in enumerate(section_paragraphs(doc_root), 1):
+        section = sections[index - 1] if index <= len(sections) else None
+        labels = []
+        for p in paras:
+            text = paragraph_text(p)
+            if not text:
+                continue
+            chain, name, heading = styles.paragraph(p)
+            if name.lower().startswith(("toc", "目录")) or p.find(".//" + w_tag("tab")) is not None:
+                continue
+            title = CHAPTER.match(text)
+            if title and (heading or (len(text) <= 48 and not re.search(r"[。，、；！？]", text))):
+                chapter = title.group(1)
+                labels.append(chapter)
+                in_body = True
+                continue
+            part = next((kind for kind, pattern in MAJOR_PART_PATTERNS if pattern.match(text)), None)
+            if part and (heading or len(text) <= 48):
+                chapter, in_body = "", part == "appendix"
+                continue
+            # Inheriting Normal does not make a caption, note or heading body text.
+            if not in_body or heading or not BODY_STYLE.fullmatch(name):
+                continue
+            if re.match(r"^(图|表|Fig\.?|Table)\s*\d", text, re.I):
+                continue
+            if section and section["preset"].startswith("cover-") and not chapter:
+                continue
+            if chapter and chapter not in labels:
+                labels.append(chapter)
+            size, line, rule = styles.measure(p, chain)
+            if size is not None:
+                measured += 1
+                if size != normal["sz"]:
+                    sizes[(name, size)] += 1
+            else:
+                unresolved += 1
+            if line is not None and rule in ("auto", "exact", "atLeast"):
+                line_count += 1
+                if line != normal["line"] or rule != normal["lineRule"]:
+                    lines[(name, line, rule)] += 1
+
+        if section is None:
+            limits.append("未找到完整的分节页面设置")
+            continue
+        location = f"Word 第 {index} 节"
+        if len(labels) == 1:
+            location += f"（{labels[0]}）"
+        if not section["widthCm"] or not section["heightCm"]:
+            limits.append("部分节无法读取纸张尺寸")
+        elif not section["isA4"]:
+            add(location, "纸张", f"{section['widthCm']} × {section['heightCm']} cm", "A4",
+                "在布局中检查本节纸张大小，核实特殊页面要求。")
+        if section["preset"].startswith("cover-") and not labels:
+            continue
+        if not labels and index <= 2 and len(sections) > 1 and not section["headers"] and not section["footers"]:
+            # Front pages can have a separate template. Do not guess their role.
+            if section["preset"] == "non-compliant":
+                limits.append(f"{location}需确认是否属于封面再判断边距")
+            continue
+        margins = section["marginsCm"]
+        for key, label in (("left", "左边距"), ("right", "右边距"), ("top", "上边距"),
+                           ("bottom", "下边距"), ("gutter", "装订线"), ("header", "页眉距边界"),
+                           ("footer", "页脚距边界")):
+            target = twips_to_cm(layout[key])
+            if margins[key] is None:
+                limits.append("部分节的边距设置不完整")
+            elif not approx_cm(margins[key], target):
+                add(location, label, f"{margins[key]:g} cm", f"{target:g} cm",
+                    "在页面设置中调整对应数值，应用于本节。")
+
+    def font_label(sz):
+        name = PARAMS["sizeNamesByHalfPoint"].get(str(sz))
+        return f"{sz/2:g} 磅" + (f"（{name}）" if name else "")
+
+    for (name, size), count in sizes.most_common():
+        add(f"正文段落（样式 {name[:48]}，{count} 段）", "正文字号", font_label(size), font_label(normal["sz"]),
+            "在“样式”中修改对应正文样式的字号，若有局部覆盖则调整相应段落。")
+    for (name, line, rule), count in lines.most_common():
+        spacing = f"{line / 240:g} 倍" if rule == "auto" else (
+            ("固定值" if rule == "exact" else "最小值") + f" {line / 20:g} 磅")
+        add(f"正文段落（样式 {name[:48]}，{count} 段）", "正文行距", spacing,
+            f"固定值 {normal['line']/20:g} 磅", "检查正文样式和段落的行距设置。")
+    if not sections:
+        limits.append("未找到完整的分节页面设置")
+    if not measured or unresolved:
+        limits.append("未判定字号混用或样式不明的段落")
+    findings.sort(key=lambda f: f["item"] not in ("正文字号", "纸张"))
+    checked = [f"页面设置 {len(sections)} 节", f"可判定字号的正文 {measured} 段", f"可判定行距的正文 {line_count} 段"]
+    return dict(schemaVersion=1, status="ok", scope="initial", format="docx",
+                inputSha256=sha256_file(path), checked=checked,
+                findings=findings[:10], omitted=max(0, len(findings)-10), limits=list(dict.fromkeys(limits))[:4])
+
+
+def inspect_docx(path: Path, output_mode: str | None = None, *, initial: bool = False) -> dict:
     with validate_zip_archive(path) as zf:
         names = set(zf.namelist())
         doc_bytes = zf.read("word/document.xml")
@@ -704,6 +900,8 @@ def inspect_docx(path: Path, output_mode: str | None = None) -> dict:
         settings_root = ET.fromstring(zf.read("word/settings.xml")) if "word/settings.xml" in names else None
 
     sections = [sec for _, sec in collect_sections(doc_root)]
+    if initial:
+        return initial_word(path, doc_root, styles_root, sections)
     styles = parse_styles(styles_root)
     settings = parse_settings(settings_root)
     structure = scan_structure(doc_root)
@@ -1007,6 +1205,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect = subparsers.add_parser("inspect", help="Read-only OOXML inspection")
     p_inspect.add_argument("--input", required=True, help="Input .docx path")
     p_inspect.add_argument("--output-mode", choices=["electronic", "print"], help="Omit to skip mode-specific checks")
+    p_inspect.add_argument("--initial", action="store_true", help="Return a compact read-only page and body check")
     p_inspect.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_repair = subparsers.add_parser("repair", help="Repair page layout, core styles, and updateFields into a copy")
@@ -1030,7 +1229,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "inspect":
-            report = inspect_docx(Path(args.input), output_mode=args.output_mode)
+            report = inspect_docx(Path(args.input), output_mode=args.output_mode, initial=args.initial)
+            if args.initial:
+                print(json.dumps(report, ensure_ascii=False))
+                return 0
             print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_inspect_human(report))
             return 0
         if args.command == "repair":
