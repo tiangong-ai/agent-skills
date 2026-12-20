@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: eba32a06e9d579d4c8ab99ce47602b618ea5de5a
+lastReviewedCommit: af70fc1243d0968c29f2d4736d98667aca03bf25
 ---
 
 # Skills Repository Architecture
@@ -47,10 +47,13 @@ repository README when broadly useful.
 
 `tiangong-research-data-audit` is a standalone review skill. Its guidance
 separates source quality from fitness for a specific study and links
-experimental units to the downstream model. Its Python standard-library
-screens read one local table and return JSON. They do not fetch data,
-execute workbook formulas or certify a study. Managed research workflows
-retain their own authorization and evidence controls.
+experimental units to the downstream model. The basic screens read one local
+table using the Python standard library. A separate, optional CPU environment
+uses NumPy, headless OpenCV and PDFium to retrieve and verify candidate
+relations across authorized files. It reports direct pairs, source checks,
+extraction gaps and technical evidence. Users control the local input list,
+output location and private cache. Neither path uploads manuscripts, runs
+workbook macros or decides intent. Managed workflows retain their own controls.
 
 `tiangong-kb-ingest` is a thin orchestration Skill over an exact published
 Tiangong CLI. Its offline contract rejects stale or inconsistent CLI literals;

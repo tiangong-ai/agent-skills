@@ -1,6 +1,6 @@
 ---
 name: tiangong-research-data-audit
-description: "天工科研数据核查。核查实验、观测、统计年鉴、文献、数据库与模型中的数据质量、来源、适用性、结果复现和结论稳健性。用于代理数据选择、系统分析（LCA、MFA、投入产出、碳足迹）、实验记录和质控、投稿自查、论文打假、图像复用和统计疑点。Audit research data, experimental replicates, secondary data fitness and scientific claims. 普通资料检索、文字润色和未要求核查的通用数据处理无需调用。"
+description: "天工科研数据核查。核查实验、观测、统计年鉴、文献、数据库与模型中的数据质量、来源、适用性、结果复现和结论稳健性。用于代理数据选择、系统分析（LCA、MFA、投入产出、碳足迹）、实验记录和质控、投稿自查、科研诚信取证、论文打假、显微图复制粘贴、谱图重复与跨论文批量排查（SEM/TEM、XRD、XPS、Raman、FTIR、源数据）。Audit research data, experimental replicates, secondary data fitness, cross-paper image reuse, duplicated spectra and scientific claims. 普通资料检索、文字润色和未要求核查的通用数据处理无需调用。"
 ---
 
 # 天工科研数据核查
@@ -24,9 +24,10 @@ description: "天工科研数据核查。核查实验、观测、统计年鉴、
 | LCA、碳核算、MFA、IO/EEIO、混合系统 | 先核二手数据，再用[系统分析](references/systems.md)核边界、守恒、矩阵、分配和排名反转 |
 | 实验、仪器、测量、采样、质控 | [实验核查](references/experiments.md)分辨实验单位、读数、采样误差、方法性能与当批有效性 |
 | 表格、统计检验、代码或模型 | [数值与运行](references/numbers.md)核分母、舍入、指标与运行。调查、时空、情景、机器学习和证据合并另见[研究设计](references/designs.md) |
-| 图像、谱图、曲线、引文、注册试验、批量论文、诚信争议 | [图像与跨文核查](references/integrity.md)核原图、版本、实际审阅范围、独立性及替代解释 |
+| 单图、论文或语料库的图像、谱图和源数据复用 | 按[自动化取证](references/forensics.md)运行可选本地筛查。先选清单和范围，再核对原件与[方法边界](references/forensic-methods.md)。谱线优先核原始采样，公开数据共源与重复实验分别判断 |
+| 引文、注册试验、批量论文、诚信争议 | [图像与跨文核查](references/integrity.md)核原图、版本、实际审阅范围、独立性及替代解释 |
 
-**工具按需用。** 先读[离线工具及输入示例](references/tools.md)。用 `python3 "$SKILL_DIR/scripts/screen.py" --help` 查看命令，`SKILL_DIR` 指本技能实际安装目录。可分析普通 CSV、扁平 JSON 和受限的纯值 XLSX。工具缺失时手算可复查的小例，报告未完成的部分。不得把文件可解析、检查命令成功或数值相符写成质量合格。无需外部案件系统或专用 CLI。受管 Auto Research 项目沿用其授权和记录流程，本技能只返回证据与限制。
+**表格工具按需用。** 先读[离线工具及输入示例](references/tools.md)。用 `python3 "$SKILL_DIR/scripts/screen.py" --help` 查看命令，`SKILL_DIR` 指本技能实际安装目录。可分析普通 CSV、扁平 JSON 和受限的纯值 XLSX。工具缺失时手算可复查的小例，报告未完成的部分。不得把文件可解析、检查命令成功或数值相符写成质量合格。无需外部案件系统或专用 CLI。受管 Auto Research 项目沿用其授权和记录流程，本技能只返回证据与限制。
 
 ## 复核与交付
 
