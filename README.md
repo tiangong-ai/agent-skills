@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: af70fc1243d0968c29f2d4736d98667aca03bf25
+lastReviewedCommit: 72ed382677bf7ef5a1b0b1fa2e146b280de792af
 ---
 
 # Tiangong AI Skills
