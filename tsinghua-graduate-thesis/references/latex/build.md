@@ -20,3 +20,11 @@ latexmk -norc -pdfxe -xelatex="xelatex %O -no-shell-escape %S" \
 ThuThesis 从 [GitHub Releases](https://github.com/tuna/thuthesis/releases)、[TUNA 镜像](https://mirrors.tuna.tsinghua.edu.cn/github-release/tuna/thuthesis/) 或 CTAN 获取正式发布包。已核对的 v7.7.1 包 SHA-256 为 `ca8b0de4f7e770d8ab8d50870f7d3a800b5f8c0c5d049c83cf9cafc70142a26d`。
 
 解压前拒绝绝对路径、上级路径和符号链接，使用独立目录。遵守 LPPL 1.3c 的完整分发和修改声明要求，保留获取原版的方式。校徽和校名图形限论文用途。
+
+## 需要解释模板选项时
+
+按工程实际使用的文档类和版本解释选项。以 ThuThesis 为例，类选项决定学位层次、类别和字体库，`\thusetup` 可设置输出用途、语言、题名和培养信息。检查后续覆盖和局部重设，避免只根据默认值判断。
+
+- 核对 `\maketitle`、`abstract`、`abstract*`，以及适用的名单、`\copyrightpage` 和 `\statement`。有本人提供的扫描件时再核对 `file` 引用、裁切和页码。
+- 图、表和公式的编号连接符分别看 `figure-number-separator`、`table-number-separator`、`equation-number-separator`。顺序编码制与著者出版年制分别对应 `thuthesis-numeric` 和 `thuthesis-author-year`。结合实际使用的文献工具核对。
+- 核对目标字体和数学符号样式。替代字体可能改变分页，不能仅从字体库选项推断成品显示。

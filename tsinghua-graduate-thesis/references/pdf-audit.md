@@ -1,6 +1,6 @@
 # PDF 只读检查
 
-检查前后比对原件 SHA-256。只提供 PDF 时，指出应在 Word 或 LaTeX 中修改的位置，不直接编辑、裁切或重打包 PDF。
+检查前后比对原件 SHA-256。只读 PDF。用物理页码和实测结果回答。生成软件和版本不能证明是哪处源文件设置造成的，通常不必提。学生问怎么改时，再说明该回到原稿的什么位置核对。
 
 ## 按范围选择
 
@@ -16,6 +16,6 @@ node "$SKILL_DIR/scripts/audit-pdf.mjs" --input "$pdf" --initial --json
 
 - 以 `perPageChecked/pages` 和 `sizesComplete` 说明尺寸覆盖。核对 `nonA4Pages`、横向页与例外。超过 500 页会停止全文定位，尺寸仍独立分批检查。
 - 核对 `fonts.parseComplete` 和嵌入情况。无字体记录时无法判断嵌入。缺少文字映射可能影响复制与搜索，不能据此认定缺字。全篇字体表和元数据不对应特定页码。书签树需单独核实。
-- 完整审查结合 `pageMap` 做[视觉检查](visual-qa.md)。`visibleNonTextPages` 有可见内容，`blankPages` 经非空对照后未检出可见像素，`unverifiedPages` 仍待确认。抽样不全时空列表不代表全书无空白页。核实印刷留白用途和院系例外再建议处理。
+- 完整审查结合 `pageMap` 做[视觉检查](visual-qa.md)。`visibleNonTextPages` 有可见内容，`blankPages` 经非空对照后未检出可见像素，`unverifiedPages` 仍待确认。抽样不全时空列表不代表全书无空白页。页面空白只能证明没有可见内容。先核实印刷留白用途和院系例外，再判断是否多余。
 
 按[最终审查清单](final-review.md)汇总，区分可见问题与无法由 PDF 核实的源文件设置和重新生成过程。
