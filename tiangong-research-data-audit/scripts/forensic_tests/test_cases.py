@@ -643,3 +643,31 @@ class Cases(unittest.TestCase):
                 self.assertEqual((0, 2) in pairs, not changed)
         finally:
             sys.path.pop(0)
+
+    def test_graphic_correspondence_requires_support_away_from_shared_peak(self):
+        sys.path.insert(0, str(ENTRY.parent))
+        try:
+            from forensic import spectrum
+
+            x = np.arange(512, dtype=float)
+            items = [{"_x": x}, {"_x": x}]
+            rng = np.random.default_rng(301)
+            peak = 140 * np.exp(-(((x - 232) / 6) ** 2))
+            a, b = peak + rng.normal(size=x.size), peak + rng.normal(size=x.size)
+            stats = {"graph_lags": 0}
+
+            def compare(left, right):
+                return list(
+                    spectrum.graphic_matches(
+                        items, {0: left, 1: right}, set(), stats, False, lambda i, j: i != j
+                    )
+                )
+
+            self.assertEqual(compare(a, b), [])
+            self.assertEqual(compare(b, a), [])
+            self.assertGreater(stats["single_peak_windows_rejected"], 0)
+            hits = compare(a, 1.6 * a + 3)
+            self.assertAlmostEqual(hits[0]["off_peak_correlation"], 1)
+            self.assertGreaterEqual(hits[0]["off_peak_steps"], 40)
+        finally:
+            sys.path.pop(0)

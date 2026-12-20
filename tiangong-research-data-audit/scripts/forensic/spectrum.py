@@ -401,6 +401,7 @@ def graphic_candidates(curves, stats, all_pairs):
 
 
 def graphic_matches(items, curves, done, stats, all_pairs, allowed):
+    stats["single_peak_windows_rejected"] = 0
     if not curves:
         return
 
@@ -446,6 +447,19 @@ def graphic_matches(items, curves, done, stats, all_pairs, allowed):
                     continue
                 if best and best["difference_correlation"] >= delta:
                     continue
+                # A shared main peak can dominate both the shape and its derivative.
+                # Mask the neighbourhood in *both* traces, keeping original steps
+                # (never difference across the resulting hole).
+                steps = np.arange(len(dp))
+                off_peak = np.ones(len(dp), dtype=bool)
+                for trace in (p, q):
+                    peak = np.argmax(np.abs(trace - np.median(trace)))
+                    off_peak &= (steps < peak - 16) | (steps > peak + 16)
+                support = int(off_peak.sum())
+                outside = corr(dp[off_peak], dq[off_peak])
+                if support < 40 or outside < 0.65:
+                    stats["single_peak_windows_rejected"] += 1
+                    continue
                 gain = float(np.polyfit(p, q, 1)[0]) if np.std(p) > 0 else 0
                 if gain <= 0:
                     continue
@@ -461,6 +475,8 @@ def graphic_matches(items, curves, done, stats, all_pairs, allowed):
                     a_range=bounds(items[i], start, 96, True),
                     b_range=br,
                     difference_correlation=delta,
+                    off_peak_correlation=outside,
+                    off_peak_steps=support,
                     residual_correlation=float(scores[k]),
                     gain=gain,
                     offset=bias,
