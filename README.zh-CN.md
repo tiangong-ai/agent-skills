@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: 72ed382677bf7ef5a1b0b1fa2e146b280de792af
+lastReviewedCommit: dc19f030c885cd9364b069b5d4301715f94305ef
 ---
 
 # 天工 AI Skills
@@ -107,7 +107,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
-- 安装[天工科研数据核查](tiangong-research-data-audit/SKILL.md)，用于实验质控、二手数据适用性与科研诚信复核。九项基础检查只需 Python 3.11+ 标准库。[可选离线取证](tiangong-research-data-audit/references/forensics.md)通过独立 Python 3.12+ 环境批量查找论文中的图像、谱段与数值表复用。无需 API 密钥、GPU 或研究工作区。
+- 安装[天工科研数据核查](tiangong-research-data-audit/SKILL.md)，用于实验质控、二手数据适用性与科研诚信复核。九项基础检查只需 Python 3.11+ 标准库。[可选离线取证](tiangong-research-data-audit/references/forensics.md)通过独立 Python 3.12+ 环境批量查找论文中的图像、谱段与数值表复用。可读[多工作表源数据](tiangong-research-data-audit/references/workbooks.md)，复核跨表尾数、短序列与固定差值，另可按需收集公开补件。无需 API 密钥、GPU 或研究工作区。
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-research-data-audit
   ```

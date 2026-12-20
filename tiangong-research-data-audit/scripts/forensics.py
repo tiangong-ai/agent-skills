@@ -2,6 +2,8 @@
 """Local candidate screening only. No uploads, author scoring or automatic verdicts."""
 
 import argparse
+from xml.parsers.expat import ExpatError
+from zlib import error as ZlibError
 import csv
 import hashlib
 import json
@@ -27,7 +29,7 @@ os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
 try:
     import cv2 as cv
     import numpy as np
-    from forensic import ingest, report, spectrum, vision
+    from forensic import ingest, patterns, report, spectrum, vision
 except ImportError as error:
     sys.exit(f"{error}. Install the optional CPU wheels in scripts/forensic/requirements.lock")
 
@@ -56,6 +58,7 @@ FIELDS = {
     "compare_to",
     "role",
     "sample",
+    "asset",
     "run",
 }
 
@@ -118,10 +121,21 @@ def sources(root, skipped):
         ):
             if name in row and (not isinstance(row[name], str) or not row[name].strip()):
                 raise ValueError(f"{name} must be a nonempty string")
-        if row.get("kind", "spectrum") not in ("spectrum", "table") or row.get(
-            "layout", "columns"
-        ) not in ("rows", "columns"):
+        if row.get("kind") == "workbook" and (
+            p.suffix.lower() != ".xlsx"
+            or {"columns", "x", "axis_start", "layout", "compare_to"} & row.keys()
+        ):
+            raise ValueError(
+                "workbook mode needs an XLSX, optional sheet, and no spectrum selectors"
+            )
+        if row.get("kind", "spectrum") not in (
+            "spectrum",
+            "table",
+            "workbook",
+        ) or row.get("layout", "columns") not in ("rows", "columns"):
             raise ValueError("unsupported table mode")
+        if row.get("asset", "main") not in ("main", "supplement", "source"):
+            raise ValueError("invalid asset type")
         if row.get("role", "unknown") not in (
             "observed",
             "published",
@@ -242,7 +256,13 @@ def extract_file(job):
         meta.update(
             objects=len(items),
             pages=bundle["pages"],
-            status=("unsupported" if not items else "partial" if meta["warnings"] else "screened"),
+            status=(
+                "unsupported"
+                if not any(o.get("vectors", 1) for o in items)
+                else "partial"
+                if meta["warnings"]
+                else "screened"
+            ),
         )
         return meta, items, hit
     except (
@@ -255,6 +275,9 @@ def extract_file(job):
         csv.Error,
         BadZipFile,
         ParseError,
+        ExpatError,
+        ZlibError,
+        NotImplementedError,
         ArithmeticError,
         cv.error,
     ) as exc:
@@ -281,6 +304,12 @@ def classify(match, items, files):
         else "within-paper"
     )
     reasons = []
+    if match.get("caution"):
+        reasons.append(match["caution"])
+    if match["kind"] == "numeric":
+        if a.get("hidden") or b.get("hidden"):
+            reasons.append("hidden sheet")
+
     if version:
         reasons.append("different versions of the same paper")
     if x is not y and x["sha256"] == y["sha256"]:
@@ -289,12 +318,26 @@ def classify(match, items, files):
         reasons.append("declared common source")
     if x.get("disclosure") or y.get("disclosure"):
         reasons.append("disclosure to check")
+    if x is not y and any(x.get(key) and x[key] == y.get(key) for key in ("run", "sample")):
+        reasons.append("shared sample or acquisition")
+    if (
+        a["kind"] == "vector"
+        and x is y
+        and a.get("page") == b.get("page")
+        and a.get("object") == b.get("object")
+    ):
+        reasons.append("possible shared outline")
+    if match.get("axis_gain", 1) > 10 or match.get("axis_gain", 1) < 0.1:
+        reasons.append("check axis units and range")
     if a["kind"] in ("raster", "vector") or b["kind"] in ("raster", "vector"):
         reasons.append("plotted geometry only")
     if any(
-        f.get("role") in ("fit", "simulation", "background", "reference", "roi") for f in (x, y)
+        f.get("role") in ("fit", "simulation", "background", "reference", "roi", "residual")
+        for f in (x, y)
     ):
         reasons.append("derived or reference signal")
+    if a["kind"] == "image":
+        reasons.extend(vision.context(match, a, b, x, y))
     if a.get("axis") != b.get("axis"):
         reasons.append("different axis labels")
     if a.get("columns") != b.get("columns"):
@@ -308,7 +351,8 @@ def classify(match, items, files):
     if a["kind"] == "image" and any(
         "page_box" in side
         and min(
-            side["page_box"][2] - side["page_box"][0], side["page_box"][3] - side["page_box"][1]
+            side["page_box"][2] - side["page_box"][0],
+            side["page_box"][3] - side["page_box"][1],
         )
         < 68
         for side in (a, b)
@@ -319,7 +363,10 @@ def classify(match, items, files):
     if a["kind"] == "image" and not (a["photo"] and b["photo"]):
         reasons.append("illustration or sparse graphic")
     return dict(
-        match, relation=relation, review="context" if reasons else "candidate", check=reasons
+        match,
+        relation=relation,
+        review="context" if reasons else "candidate",
+        check=reasons,
     )
 
 
@@ -413,11 +460,18 @@ def screen(args):
             )
         )
         matches.extend(m for m in ingest.table_matches(items, stats) if allowed(m["a"], m["b"]))
+        matches.extend(patterns.find(items, stats, allowed))
         if cache and memo:
             write_cache(pairs, memo)
         matches = [classify(m, items, files) for m in matches]
         matches.sort(
-            key=lambda m: (m["review"], m["relation"] != "cross-paper", m["kind"], m["a"], m["b"])
+            key=lambda m: (
+                m["review"],
+                m["relation"] != "cross-paper",
+                m["kind"],
+                m["a"],
+                m["b"],
+            )
         )
         if stored:
             write_cache(stored, [matches, {k: v for k, v in stats.items() if k != "cache_hits"}])
@@ -452,10 +506,11 @@ def screen(args):
     report.write(results, items, out, args.preview_limit)
     stats["elapsed_s"] = round(perf_counter() - started, 4)
     (out / "report.json").write_text(
-        json.dumps(results, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8"
+        json.dumps(results, ensure_ascii=False, allow_nan=False, indent=2),
+        encoding="utf-8",
     )
     print(json.dumps(stats))
-    if not items:
+    if not any(f["status"] in ("screened", "partial") for f in files):
         return 3
     return 0
 

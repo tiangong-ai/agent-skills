@@ -365,6 +365,14 @@ def find(items, stats, all_pairs, allowed):
         x = item["_x"]
         curves[i] = np.interp(np.linspace(x[0], x[-1], GRAPH_POINTS), x, raw[i])
     result.extend(graphic_matches(items, curves, done, stats, all_pairs, allowed))
+    existing = {(m["a"], m["b"]): m for m in result}
+    for m in stacked_residuals(items, allowed):
+        earlier = existing.get((m["a"], m["b"]))
+        if earlier is None:
+            result.append(m)
+        else:
+            earlier["quarter_correlations"] = m["quarter_correlations"]
+            earlier["pixel_interval"] = m["pixel_interval"]
     return result
 
 
@@ -457,6 +465,15 @@ def graphic_matches(items, curves, done, stats, all_pairs, allowed):
                     off_peak &= (steps < peak - 16) | (steps > peak + 16)
                 support = int(off_peak.sum())
                 outside = corr(dp[off_peak], dq[off_peak])
+                # A second common peak can dominate the remaining steps. Downweight all large edges.
+                clipped = []
+                for values in (dp, dq):
+                    residual = values[off_peak]
+                    limit = np.percentile(abs(residual), 75) * 1.5
+                    clipped.append(np.clip(residual, -limit, limit))
+                if corr(*clipped) < 0.55:
+                    stats["single_peak_windows_rejected"] += 1
+                    continue
                 if support < 40 or outside < 0.65:
                     stats["single_peak_windows_rejected"] += 1
                     continue
@@ -526,10 +543,62 @@ def compare_sources(files, items):
             error = np.interp(t, x, y) - q
             pixel = abs(b["ylim"][1] - b["ylim"][0]) / (b["plot_height"] - 1)
             entry.update(
-                result="measured_plot_error", rmse_px=float(np.sqrt(np.mean(error**2)) / pixel)
+                result="measured_plot_error",
+                rmse_px=float(np.sqrt(np.mean(error**2)) / pixel),
             )
         else:
             entry["reason"] = "plot needs a linear axis calibration"
             continue
         entry.update(max_abs=float(np.max(np.abs(error))), rmse=float(np.sqrt(np.mean(error**2))))
     return checks
+
+
+def stacked_residuals(items, allowed):
+    """Aligned color traces: distributed high-frequency agreement, not matching peaks."""
+    groups = defaultdict(list)
+    for i, o in enumerate(items):
+        if "frame" in o:
+            groups[o["file"], o.get("parent"), tuple(o["frame"])].append(i)
+    for indices in groups.values():
+        for i, j in combinations_with_replacement(indices, 2):
+            a, b = items[i], items[j]
+            if i == j or not allowed(i, j) or a["ink"] == b["ink"]:
+                continue
+            start = max(a["_x"][0], b["_x"][0])
+            stop = min(a["_x"][-1], b["_x"][-1])
+            if stop - start < 191:
+                continue
+            traces = []
+            for obj in [a, b]:
+                y = obj["_y"][(obj["_x"] >= start) & (obj["_x"] <= stop)]
+                traces.append(y)
+            p, q = traces
+            if len(p) != len(q) or abs(np.median(p - q)) < 12:
+                continue
+            scores = []
+            for u, v in zip(np.array_split(p, 4), np.array_split(q, 4)):
+                signals = []
+                for z in (u, v):
+                    noise = z - cv.blur(z[None], (11, 1))[0]
+                    mid = np.median(noise)
+                    scale = np.median(abs(noise - mid))
+                    if scale < 0.55 or (np.diff(np.sign(np.diff(z))) != 0).sum() < len(z) * 0.30:
+                        break
+                    signals.append(np.clip((noise - mid) / scale, -2.5, 2.5))
+                if len(signals) == 2:
+                    scores.append(float(corr(*signals)))
+            if (
+                len(scores) == 4
+                and min(scores) > 0.70
+                and np.median(scores) > 0.84
+                and corr(np.diff(p), np.diff(q)) > 0.72
+            ):
+                yield dict(
+                    kind="stacked-residual",
+                    a=i,
+                    b=j,
+                    points=len(p),
+                    pixel_interval=[float(start), float(stop)],
+                    quarter_correlations=scores,
+                    caution="displayed fine structure only; inspect baseline, common processing and color separation",
+                )

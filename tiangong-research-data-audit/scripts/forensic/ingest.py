@@ -43,7 +43,8 @@ def rows_of(path, cfg):
         return [list(table[0])] + [list(row.values()) for row in table], 2
     with path.open("r", encoding="utf-8-sig", newline="") as f:
         sep = cfg.get(
-            "separator", {".csv": ",", ".tsv": "\t", ".dat": "\t"}.get(path.suffix.lower())
+            "separator",
+            {".csv": ",", ".tsv": "\t", ".dat": "\t"}.get(path.suffix.lower()),
         )
         reader = csv.reader(f, delimiter=sep, strict=True) if sep else (r.split() for r in f)
         rows = []
@@ -77,7 +78,13 @@ def read_table(path, cfg, warnings):
             if x.ndim != 1 or x.shape != y.shape:
                 raise ValueError("expected aligned opXRD arrays")
             yield from series(
-                x, y, "intensities", warnings, start=0, axis="2theta", column="intensities"
+                x,
+                y,
+                "intensities",
+                warnings,
+                start=0,
+                axis="2theta",
+                column="intensities",
             )
             return
     rows, start = rows_of(path, cfg)
@@ -182,6 +189,9 @@ def table_matches(items, stats):
                 continue
             yield dict(
                 kind="table-block",
+                caution="regular design grid"
+                if np.allclose(np.diff(x[u : u + n], n=2, axis=0), 0, atol=1e-10)
+                else "",
                 a=i,
                 b=j,
                 rows=n,
@@ -251,7 +261,8 @@ def pdf_page(page, pg, regions, warnings):
     text = None
     count = 0
     for n, obj in enumerate(
-        page.get_objects([raw.FPDF_PAGEOBJ_FORM, raw.FPDF_PAGEOBJ_PATH, raw.FPDF_PAGEOBJ_IMAGE]), 1
+        page.get_objects([raw.FPDF_PAGEOBJ_FORM, raw.FPDF_PAGEOBJ_PATH, raw.FPDF_PAGEOBJ_IMAGE]),
+        1,
     ):
         if n > 20000 or count >= 160:
             warnings.append(f"page {pg}: object cap reached")
@@ -325,7 +336,28 @@ def extract(path, cfg):
     warnings = []
     regions = cfg.get("regions")
     pages = None
-    if suffix in TABLE:
+    if suffix == ".xlsx" and (
+        cfg.get("kind") == "workbook"
+        or not {
+            "kind",
+            "x",
+            "columns",
+            "compare_to",
+            "layout",
+            "axis_start",
+            "axis",
+        }.intersection(cfg)
+    ):
+        from . import workbook
+
+        items = workbook.read(path, cfg.get("sheet"), warnings)
+        # Keep implicit XY support for the original single, flat, pure-value worksheets.
+        if "kind" not in cfg and len(items) == 1 and not warnings:
+            try:
+                items.extend(list(read_table(path, cfg, warnings)))
+            except (ValueError, KeyError, IndexError):
+                warnings.append("no automatic XY interpretation; use explicit axes for spectra")
+    elif suffix in TABLE:
         items = list(read_table(path, cfg, warnings))
     elif suffix in INSTRUMENT:
         items = instruments.read(path, warnings)

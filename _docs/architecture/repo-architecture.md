@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: 72ed382677bf7ef5a1b0b1fa2e146b280de792af
+lastReviewedCommit: dc19f030c885cd9364b069b5d4301715f94305ef
 ---
 
 # Skills Repository Architecture
@@ -53,7 +53,10 @@ uses NumPy, headless OpenCV and PDFium to retrieve and verify candidate
 relations across authorized files. It reports direct pairs, source checks,
 extraction gaps and technical evidence. Users control the local input list,
 output location and private cache. Neither path uploads manuscripts, runs
-workbook macros or decides intent. Managed workflows retain their own controls.
+workbook macros or decides intent. The optional collector uses explicitly
+provided public DOIs and constrained publisher endpoints to prepare local inputs.
+Workbook forensics preserves cell ranges, skips formula results and reports
+bounded coverage independently of the strict single-table statistical reader. Managed workflows retain their own controls.
 
 `tiangong-kb-ingest` is a thin orchestration Skill over an exact published
 Tiangong CLI. Its offline contract rejects stale or inconsistent CLI literals;
