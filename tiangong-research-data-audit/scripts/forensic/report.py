@@ -37,7 +37,17 @@ def chart(lines):
 def locator(o, f):
     loc = {
         k: o[k]
-        for k in ("page", "object", "label", "roi", "crop", "column", "row", "axis", "pixel_box")
+        for k in (
+            "page",
+            "object",
+            "label",
+            "roi",
+            "crop",
+            "column",
+            "row",
+            "axis",
+            "pixel_box",
+        )
         if k in o
     }
     return f["path"] + "  " + json.dumps(loc, ensure_ascii=False)
@@ -49,6 +59,14 @@ def safe(value):
 
 
 def preview(obj, match, side):
+    if match["kind"] == "numeric":
+        return (
+            "<p>"
+            + escape(match["cells_" + side] + " · " + " / ".join(match["labels_" + side]))
+            + "</p><code>"
+            + escape(str(match["example_" + side]))
+            + "</code>"
+        )
     if obj["kind"] == "image":
         data = obj["_thumb"]
         h, w = data.shape
@@ -121,12 +139,14 @@ def write_diagnostics(items, m, folder, n):
 
 def label(m):
     kind = {
+        "stacked-residual": "同图分色曲线的细节对应",
         "sequence": "数值片段",
         "plotted": "绘制曲线",
         "copy-move": "图内局部对应",
         "overlap": "局部图像对应",
         "identical-pixels": "解码像素相同",
         "reoriented": "整体灰度近似",
+        "numeric": "数值关系 · " + m.get("pattern", ""),
         "table-block": "数值块",
     }[m["kind"]]
     where = {
@@ -155,11 +175,56 @@ def overview(result, out):
         "先核对两处样品、图注、版本和共用底稿。仅报告技术对应，不判断主观意图。"
         "未命中不能证明没有复用。未查与失败记录见 coverage.csv。",
     ]
+    if "worksheets" in stats:
+        body.append(
+            f"工作表 {stats['worksheets']} 张，数值 {stats['numeric_literals']} 个，未执行的公式 {stats['formula_cells']} 个。"
+            f"受限跳过的比对 {stats.get('numeric_comparison_skips', 0)}，受限跳过的向量 {stats.get('numeric_truncated_vectors', 0)}，高频索引跳过 {stats.get('numeric_common_anchors', 0)}，合并同类片段 {stats.get('numeric_collapsed', 0)}，未展开 {stats.get('numeric_examples_omitted', 0)}。"
+            "逐表范围与相邻公式引用变化见 worksheets.csv。"
+        )
+        with (out / "worksheets.csv").open("w", newline="", encoding="utf-8-sig") as stream:
+            writer = csv.writer(stream)
+            keys = [
+                "sheet",
+                "hidden",
+                "literals",
+                "vectors",
+                "formulas",
+                "merged",
+                "hidden_ranges",
+                "excluded",
+                "formula_examples",
+                "formula_transitions",
+            ]
+            writer.writerow(["path", *keys])
+            for obj in result["items"]:
+                if obj["kind"] == "worksheet":
+                    writer.writerow(
+                        [
+                            safe(files[obj["file"]]["path"]),
+                            *[
+                                safe(
+                                    json.dumps(obj[k], ensure_ascii=False)
+                                    if isinstance(obj[k], list)
+                                    else obj[k]
+                                )
+                                for k in keys
+                            ],
+                        ]
+                    )
     (out / "summary.md").write_text("\n\n".join(body) + "\n", encoding="utf8")
     with (out / "inventory.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(
-            ["index", "paper", "version", "path", "kind", "locator", "caption_candidate", "sha256"]
+            [
+                "index",
+                "paper",
+                "version",
+                "path",
+                "kind",
+                "locator",
+                "caption_candidate",
+                "sha256",
+            ]
         )
         for i, o in enumerate(result["items"]):
             f = files[o["file"]]
@@ -185,13 +250,30 @@ def write(result, items, out, limit):
     with (out / "coverage.csv").open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.writer(stream)
         writer.writerow(
-            ["file", "paper", "version", "sha256", "status", "pages", "objects", "warnings"]
+            [
+                "file",
+                "paper",
+                "version",
+                "sha256",
+                "status",
+                "pages",
+                "objects",
+                "warnings",
+            ]
         )
         for f in files:
             writer.writerow(
                 [
                     safe(f.get(k, ""))
-                    for k in ("path", "paper", "version", "sha256", "status", "pages", "objects")
+                    for k in (
+                        "path",
+                        "paper",
+                        "version",
+                        "sha256",
+                        "status",
+                        "pages",
+                        "objects",
+                    )
                 ]
                 + [safe(" | ".join(f["warnings"]))]
             )
@@ -227,8 +309,8 @@ def write(result, items, out, limit):
                     m["kind"],
                     safe(f["paper"]),
                     safe(g["paper"]),
-                    safe(locator(a, f)),
-                    safe(locator(b, g)),
+                    safe(locator(a, f) + " " + m.get("cells_a", "")),
+                    safe(locator(b, g) + " " + m.get("cells_b", "")),
                     ", ".join(m["check"]),
                     json.dumps(m, ensure_ascii=False),
                     "",
@@ -260,6 +342,11 @@ def write(result, items, out, limit):
             "<p>仅为候选。检查原件、样品与图注，先排除共同来源、版本差异、正常对照和绘图处理。"
             "未命中不能证明数据真实。图框为缩略图上的匹配范围，曲线为归一化分析视图，不能作为原始测量值。</p>"
         )
+        if "worksheets" in stats:
+            emit(
+                f'<p>工作表 {stats["worksheets"]} 张 · <a href="worksheets.csv">逐表复核清单及公式引用变化</a>。公式不执行。数值卡显示片段前六项，合并的其余对应见卡片下方。'
+                f"未展开示例 {stats.get('numeric_examples_omitted', 0)}，受限跳过向量 {stats.get('numeric_truncated_vectors', 0)}。短串须对照舍入规则及重复设计。</p>"
+            )
         if result["seams"]:
             emit("<details><summary>整行或整列亮度突变 · 单独核查拼版、边界和压缩</summary>")
             for seam in result["seams"]:

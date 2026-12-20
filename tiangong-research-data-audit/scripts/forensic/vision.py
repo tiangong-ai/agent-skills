@@ -88,6 +88,13 @@ def make_image(image, label, **meta):
         _thumb=thumb,
         **meta,
     )
+    if photo and "crop" in meta:
+        if image.ndim == 3 and thumb.mean() < 110:
+            means = fit(image[:, :, :3], 100).reshape(-1, 3).mean(axis=0)
+            if means.max() > 2 * means.min():
+                obj["channel"] = int(means.argmax()) if means.max() > 2 * np.sort(means)[1] else -1
+        if fill_texture(thumb):
+            obj["periodic_fill"] = True
     points = desc = None
     if photo and thumb.std() >= 6:
         mask = np.ones_like(thumb)
@@ -195,6 +202,8 @@ def raster(image, label, warnings, xlim=None, ylim=None, **meta):
 
 def objects(image, label, warnings, *, region=None, **meta):
     g = gray(image)
+    if not region:
+        yield from framed_traces(image, label, warnings, meta)
     boxes = [] if region else panels(g)
     if boxes:
         for n, box in enumerate(boxes, 1):
@@ -204,7 +213,12 @@ def objects(image, label, warnings, *, region=None, **meta):
         yield make_image(image, label, **meta)
     if (not region and not boxes) or (region and region.get("type") == "plot"):
         yield from raster(
-            image, label, warnings, (region or {}).get("xlim"), (region or {}).get("ylim"), **meta
+            image,
+            label,
+            warnings,
+            (region or {}).get("xlim"),
+            (region or {}).get("ylim"),
+            **meta,
         )
 
 
@@ -284,7 +298,12 @@ def verify(a, b, flip, within):
     i, j = np.array(good).T
     p, q = pa[i], pb[j]
     transform, mask = cv.estimateAffine2D(
-        p, q, method=cv.RANSAC, ransacReprojThreshold=2.5, maxIters=900, confidence=0.995
+        p,
+        q,
+        method=cv.RANSAC,
+        ransacReprojThreshold=2.5,
+        maxIters=900,
+        confidence=0.995,
     )
     if (
         transform is None
@@ -522,7 +541,10 @@ def seam_hints(items):
         thumb = item["_thumb"]
         if min(thumb.shape) < 96:
             continue
-        for axis, frame, dimension in (("x", thumb, item["width"]), ("y", thumb.T, item["height"])):
+        for axis, frame, dimension in (
+            ("x", thumb, item["width"]),
+            ("y", thumb.T, item["height"]),
+        ):
             changes = np.abs(np.diff(frame.astype(np.int16), axis=1))
             # Look for a coherent intensity step along most scan lines, not a single edge.
             edge = np.quantile(changes, 0.25, axis=0)
@@ -540,4 +562,159 @@ def seam_hints(items):
                     position=round((int(n) + 1) * dimension / frame.shape[1]),
                     thumbnail_step=float(edge[n]),
                     review="context",
+                )
+
+
+def context(m, a, b, x, y):
+    """Route weak and expected relationships to context without erasing evidence."""
+    reasons = []
+    if (
+        x is y
+        and a is not b
+        and a.get("page_box")
+        and a.get("page") == b.get("page")
+        and not (a.get("crop") or b.get("crop"))
+        and a["page_box"] == b.get("page_box")
+    ):
+        reasons.append("coincident PDF layers; verify rendered page")
+    if (
+        x is not y
+        and x["paper"] == y["paper"]
+        and any(
+            f.get("asset") == "source"
+            or f.get("label", "")
+            .lower()
+            .startswith(("source data", "supplementary data", "unmodified images"))
+            for f in (x, y)
+        )
+    ):
+        reasons.append("check source-to-display mapping before treating as independent")
+    if any("schematic" in k.get("caption_candidate", "").lower() for k in (a, b)):
+        reasons.append("possible schematic")
+    if m.get("kind") not in ("copy-move", "overlap"):
+        return reasons
+    area = []
+    for obj, side in ((a, "a"), (b, "b")):
+        bx, by, bw, bh = m["box_" + side]
+        area.append(bw * bh / (obj["width"] * obj["height"]))
+        if (
+            by + bh < 0.19 * obj["height"]
+            or by > 0.81 * obj["height"]
+            or bx + bw < 0.18 * obj["width"]
+            or bx > 0.82 * obj["width"]
+        ):
+            reasons.append("margin-only support; check footer or axis")
+    if a is b:
+        # Fractional inset at a different scale on the same panel.
+        scale = abs(np.linalg.det(np.array(m["thumbnail_affine"])[:, :2]))
+        if min(area) < 0.23 and abs(scale - 1) > 0.09:
+            reasons.append("possible magnified inset; inspect borders and legend")
+    if min(area) < 0.16 or (min(area) < 0.32 and m["verified_pixels"] < 8000):
+        reasons.append("localized support; check scale bar, label or lane marker")
+    if m["detail_density"] < 0.32:
+        reasons.append("limited texture outside annotations or markers")
+    if a.get("parent") == b.get("parent") and x is y and a is not b:
+        if (
+            a.get("channel") is not None
+            and b.get("channel") is not None
+            and a["channel"] != b["channel"]
+        ):
+            reasons.append("color channels may share a field; check composite")
+        # A single textured swatch reused for all bars creates convincing keypoint votes.
+        if all(k.get("periodic_fill") for k in (a, b)):
+            reasons.append("repeated graphic texture")
+    if a.get("periodic_fill") and a is b:
+        reasons.append("repeated graphic texture")
+    return reasons
+
+
+def fill_texture(g):
+    # Strong repetition away from the origin in more than one direction.
+    if min(g.shape) < 36:
+        return False
+    a = cv.resize(g, (128, 128), interpolation=cv.INTER_AREA).astype(np.float32)
+    a -= cv.GaussianBlur(a, (0, 0), 2)
+    power = np.abs(np.fft.rfft2(a)) ** 2
+    corr = np.fft.irfft2(power)
+    return bool(corr[0, 0] > 1 and np.count_nonzero(corr[4:65, :65] > 0.50 * corr[0, 0]) >= 2)
+
+
+def framed_traces(image, label, warnings, meta):
+    """Find boxed, stacked color traces in multi-plot figures; return parent pixel coordinates."""
+    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
+        return
+    g = gray(image)
+    h, w = g.shape
+    if min(h, w) < 160 or h * w > 4500000 or np.mean(g > 222) < 0.45:
+        return
+    mask = (g < 190).astype(np.uint8)
+    # A complete outer box remains a single component even with labels and touching lines.
+    boxes = cv.connectedComponentsWithStats(mask)[2][1:]
+    frames = 0
+    for x, y, bw, bh, area in boxes.tolist():
+        if bw < 180 or bh < 90 or area > 0.42 * bw * bh or bw < w * 0.24:
+            continue
+        part = mask[y : y + bh, x : x + bw]
+        if (part.mean(axis=1) > 0.72).sum() < 2 or (part.mean(axis=0) > 0.65).sum() < 2:
+            continue
+        if frames >= 10:
+            warnings.append(label + ": frame cap reached")
+            break
+        frames += 1
+        x += 3
+        y += 3
+        bw -= 6
+        bh -= 6
+        rgb = image[y : y + bh, x : x + bw]
+        hsv = cv.cvtColor(rgb, cv.COLOR_BGR2HSV)
+        active = (hsv[:, :, 1] > 60) & (hsv[:, :, 2] > 55)
+        if active.mean() > 0.36:
+            continue
+        buckets = ((hsv[:, :, 0].astype(int) + 10) % 180) // 20
+        # Anti-aliasing often splits one ink between neighboring hue bins.
+        strongest = rgb.argmax(axis=2)
+        for channel in range(3):
+            dominant = (strongest == channel) & active
+            bins, freq = np.unique(buckets[dominant], return_counts=True)
+            bins = bins[freq > max(5, 0.01 * freq.sum())]
+            if len(bins) == 2 and (int(bins[1] - bins[0]) in (1, 8)):
+                buckets[dominant] = 9 + channel
+        for group in np.unique(buckets[active]):
+            use = active & (buckets == group)
+            if use.any(axis=0).mean() < 0.80:
+                continue
+            # Split vertical components rather than mixing same-hue series into one centroid.
+            joined = cv.morphologyEx(
+                use.astype(np.uint8), cv.MORPH_CLOSE, np.ones((3, 3), np.uint8)
+            )
+            _, cc, stats, _ = cv.connectedComponentsWithStats(joined)
+            for k, (u, v, ww, hh, _) in enumerate(stats[1:].tolist(), 1):
+                if ww < 0.82 * bw or hh < 7:
+                    continue
+                ys, xs = np.nonzero((cc == k) & use)
+                n = np.bincount(xs, minlength=bw)
+                if np.mean(n > 0) < 0.82:
+                    continue
+                top = np.full(bw, bh)
+                bottom = np.zeros(bw)
+                np.minimum.at(top, xs, ys)
+                np.maximum.at(bottom, xs, ys)
+                if np.mean(bottom - top + 1 > n + 4) > 0.08:
+                    continue
+                trace = np.bincount(xs, weights=ys, minlength=bw) / np.maximum(n, 1)
+                trace[n == 0] = np.nan
+                yield from series(
+                    np.arange(bw, dtype=float) + x,
+                    -trace - y,
+                    f"{label} frame {frames} hue {group} part {k}",
+                    warnings,
+                    kind="raster",
+                    axis="pixel",
+                    start=x,
+                    ink=int(group),
+                    frame=[x, y, bw, bh],
+                    pixel_box=[x + u, y + v, ww, hh],
+                    plot_height=h,
+                    median_width_px=float(np.median(n)),
+                    **meta,
                 )
