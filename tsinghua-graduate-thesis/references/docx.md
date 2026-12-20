@@ -10,7 +10,7 @@ python3 "$SKILL_DIR/scripts/docx-tool.py" inspect --input "$docx" --json
 
 遇到宏或宏声明就停止检查、转换和修复。不要解包删除宏或改后缀。请学生在可信环境中保持宏禁用，另存为无宏 Word 文档后再提供。
 
-先看各节的纸张、边距、页眉页脚位置，再看正文和各级标题样式、目录域和局部格式。用途明确时才加 `--output-mode print` 或 `--output-mode electronic`。奇偶分节可能产生留白，实际分页需看导出结果。
+初查先看各节的纸张、边距和正文样式。能据此说明影响和改法时直接答复。只有现象仍解释不清，才检查相关标题、段落或页面，不逐项遍历整篇论文。用途明确时才加 `--output-mode print` 或 `--output-mode electronic`。奇偶分节可能产生留白，实际分页需看导出结果。
 
 字号使用样式的实际磅值 `sizePt`。名称 `sizeNameZh` 按 Word 半磅值与[清单](format-requirements.json)中的字号表精确匹配。没有对应名称时只报磅值。
 
