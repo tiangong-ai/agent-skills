@@ -5,9 +5,11 @@ description: 用于清华大学硕士、博士学位论文的格式检查、排�
 
 # 清华研究生学位论文
 
+`$SKILL_DIR` 指本技能所在目录。
+
 ## 先确定任务和可读范围
 
-问规定时直接回答适用条件和具体要求，无需论文。按[来源与版本](references/source-policy.md)查[规则清单](references/format-requirements.json)中相关条目，院系现行专门要求优先。只讲学生需要的改法。
+问规定时无需论文。用 `node "$SKILL_DIR/scripts/requirements.mjs" --lookup "关键词"` 查学校条款。直接回答要求及适用条件，院系现行专门要求优先。只有问具体软件操作时才讲工具用法。来源冲突或需要追溯时查[来源与版本](references/source-policy.md)和[规则清单](references/format-requirements.json)。
 
 确认安装时，成功加载本技能就能说明当前会话可用。只有用户点名具体功能时才核实该功能，区分工具就绪与实际查过稿件。简述结果和下一步，不搜索个人目录、环境变量或会话记录，不额外安装软件。
 
@@ -17,7 +19,7 @@ description: 用于清华大学硕士、博士学位论文的格式检查、排�
 
 ## 只读检查
 
-用本技能所在目录替换 `$SKILL_DIR`。有指定项目时按需查阅 [Word](references/docx.md)、[PDF](references/pdf-audit.md)、[LaTeX](references/latex.md)。复查对照上次的问题。只问位置时给出位置和依据。
+有指定项目时按需查阅 [Word](references/docx.md)、[PDF](references/pdf-audit.md)、[LaTeX](references/latex.md)。复查对照上次的问题。只问位置时给出位置和依据。
 
 PDF 专项按需调用下面一项。查尺寸或字体无需正文、书签或页面图像。脚本返回覆盖范围和结果后直接回答。
 
