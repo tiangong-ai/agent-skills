@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: e9a267c1c53b4359ab6351523fc40187a33d8e78
+lastReviewedAt: 2026-12-20
+lastReviewedCommit: aa9ee6b2f2d9fe924de92497f86b96f5b80d6a9e
 ---
 
 # Skills Repository Architecture
@@ -170,7 +170,13 @@ control-plane behavior. Independent review remains a CLI-owned Codex/Claude
 route through either the native platform capsule or the signed sidecar bridge.
 
 `tsinghua-graduate-thesis` defaults to a read-only first pass on an
-unambiguous manuscript. Word inspection skips submission-specific findings
+unambiguous manuscript. Word `inspect --initial`, PDF `--initial --summary`
+and the static TeX entrypoint `scripts/inspect-tex.py` return a compact
+account of coverage, findings and limits. Word resolves body style inheritance
+and reports section numbers separately from chapter labels. TeX follows
+literal local includes without running the project. Short reports are for
+first-pass feedback only. Existing detailed audit outputs remain the inputs
+to repair and review workflows. Word inspection skips submission-specific findings
 when the mode is unknown. The PDF `--initial` pass checks metadata, sizes and
 fonts without extracting body text or rendering. Specific questions, scoped
 checks, copy repairs and full reviews follow their own workflows.

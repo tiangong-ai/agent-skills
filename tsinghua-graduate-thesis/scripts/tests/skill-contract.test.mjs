@@ -424,3 +424,19 @@ test("the requirement query rejects an invalid profile deterministically", () =>
   assert.equal(result.status, 2);
   assert.match(result.stderr, /master.*doctor/i);
 });
+
+test("rule lookup preserves applicability and separates school guidance from implementation", () => {
+  const found = queryRules("--lookup", "字号 页码");
+  assert.deepEqual(found.profile, {});
+  assert.ok(found.requirements.length > 0);
+  const data = readManifest();
+  for (const row of found.requirements) {
+    const rule = data.requirements.find(r => r.id === row.id);
+    assert.equal(data.sources.find(s => s.id === rule.source.id).kind, "institution");
+    assert.equal(row.requirement, rule.requirement);
+    assert.deepEqual(row.appliesTo, rule.appliesTo);
+    assert.ok(!("thuthesis" in row) && !("verification" in row));
+  }
+  assert.doesNotMatch(JSON.stringify(found), /thuthesisVersion/);
+  assert.equal(queryRules("--lookup", "无匹配条款XYZ").requirements.length, 0);
+});
