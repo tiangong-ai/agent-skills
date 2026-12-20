@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-20
-lastReviewedCommit: dc19f030c885cd9364b069b5d4301715f94305ef
+lastReviewedAt: 2026-12-21
+lastReviewedCommit: c0ad036913b14666e177e0cef27abcca6bed64a5
 ---
 
 # Skills Repository Architecture
@@ -56,7 +56,11 @@ output location and private cache. Neither path uploads manuscripts, runs
 workbook macros or decides intent. The optional collector uses explicitly
 provided public DOIs and constrained publisher endpoints to prepare local inputs.
 Workbook forensics preserves cell ranges, skips formula results and reports
-bounded coverage independently of the strict single-table statistical reader. Managed workflows retain their own controls.
+bounded coverage independently of the strict single-table statistical reader.
+Native review uses the host's visual inspection, ad hoc calculations and an
+independent challenge when available. A local helper separates source views
+from algorithm cards and records coverage and disagreements. It never launches
+a model or executes generated code. Managed workflows retain their own controls.
 
 `tiangong-kb-ingest` is a thin orchestration Skill over an exact published
 Tiangong CLI. Its offline contract rejects stale or inconsistent CLI literals;
