@@ -1,4 +1,4 @@
 interface:
-  display_name: "Tiangong Research Data Audit"
-  short_description: "核查实验与二手数据质量，批量追溯跨论文图像、谱线和源表复用"
-  default_prompt: "请用 $tiangong-research-data-audit 复核研究数据和图表，定位可能共用的底稿，排除正常复用并说明对主要结论的影响。"
+  display_name: "天工科研数据核查"
+  short_description: "核查实验和二手数据，以多模态读图、专项编程与独立反证复核图谱和数值"
+  default_prompt: "请用 $tiangong-research-data-audit 独立审阅原图、谱图及源表，提出可证伪的假设并编程复算，核实反证，按原件位置报告发现和限制。"

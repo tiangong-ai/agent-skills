@@ -119,7 +119,7 @@ def vectors(by_line, orientation, labels):
             start = stop
 
 
-def sheet(raw, name, hidden, shared, date_styles, budget, warnings):
+def sheet(raw, name, hidden, shared, date_styles, budget, warnings, capture=None):
     columns = defaultdict(list)
     rows = defaultdict(list)
     labels = {}
@@ -198,6 +198,8 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings):
             context["formulas"] += 1
             # Compare relative row references only. Do not execute formulas or trust cached results.
             expression = "".join(formula)
+            if capture is not None:
+                capture(name, addr, "formula", expression)
             parts = re.fullmatch(r"([A-Z]{1,3})([0-9]{1,7})/([A-Z]{1,3})([0-9]{1,7})", expression)
             if parts and context["formulas"] <= 20000:
                 x, p, y, q = parts.groups()
@@ -213,6 +215,8 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings):
                 if not 0 <= idx < len(shared):
                     raise ValueError("unknown shared string")
                 v = shared[idx]
+            if capture is not None:
+                capture(name, addr, "label", v)
             if len(labels) < 40000:
                 labels[r, c] = v[:110]
             return
@@ -223,6 +227,8 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings):
         if not math.isfinite(x) or abs(x) > 1e12:
             context["excluded"] += 1
             return
+        if capture is not None:
+            capture(name, addr, "number", v)
         context["literals"] += 1
         columns[c].append((r, x))
         if r <= 1000:
@@ -266,7 +272,7 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings):
     return context
 
 
-def read(path, requested, warnings):
+def read(path, requested, warnings, *, capture=None):
     with ZipFile(path) as z:
         entries = z.infolist()
         names = [x.filename for x in entries]
@@ -322,6 +328,7 @@ def read(path, requested, warnings):
                         styles,
                         budget,
                         warnings,
+                        capture,
                     )
                 )
             except (ValueError, expat.ExpatError, KeyError) as exc:
