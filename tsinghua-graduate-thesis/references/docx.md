@@ -12,11 +12,13 @@ python3 "$SKILL_DIR/scripts/docx-tool.py" inspect --input "$docx" --json
 
 先看各节的纸张、边距、页眉页脚位置，再看正文和各级标题样式、目录域和局部格式。用途明确时才加 `--output-mode print` 或 `--output-mode electronic`。奇偶分节可能产生留白，实际分页需看导出结果。
 
-字号使用样式的实际磅值 `sizePt`。名称 `sizeNameZh` 按 Word 半磅值精确匹配，换算参照 ThuThesis 发布包 `thuthesis.dtx` 的字号表。没有对应名称时只报磅值。
+字号使用样式的实际磅值 `sizePt`。名称 `sizeNameZh` 按 Word 半磅值与[清单](format-requirements.json)中的字号表精确匹配。没有对应名称时只报磅值。
 
 `preset` 表示当前页面设置匹配哪种规格，不能据此确定该节是封面还是正文。摘要范围、字符数和图形标记由文档结构推断，异常时核对原段落。图形标记可能为空，样式定义也可能被段落内的手工设置覆盖。不要把这些线索直接报告为可见的排版错误。
 
 ## 修复副本
+
+学生只问如何调整时，给出 Word 中的操作位置和目标值即可。收到代改请求后，再按授权范围处理副本。
 
 结合节边界、实际内容、模板和学生说明确定各节用途。节号从 1 开始。用 `--cover-cn-section`、`--cover-en-section`、`--content-sections` 指定确认过的节，正文可用逗号和范围。未指定的节保留原页面设置。封面与正文共用一节时，先处理分节问题。仅在已确认其余各节都是正文时才用 `all`。
 
