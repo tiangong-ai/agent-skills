@@ -883,9 +883,21 @@ def initial_word(path, doc_root, styles_root, sections):
         limits.append("未判定字号混用或样式不明的段落")
     findings.sort(key=lambda f: f["item"] not in ("正文字号", "纸张"))
     checked = [f"页面设置 {len(sections)} 节", f"可判定字号的正文 {measured} 段", f"可判定行距的正文 {line_count} 段"]
-    return dict(schemaVersion=1, status="ok", scope="initial", format="docx",
-                inputSha256=sha256_file(path), checked=checked,
-                findings=findings[:10], omitted=max(0, len(findings)-10), limits=list(dict.fromkeys(limits))[:4])
+    report = dict(schemaVersion=1, status="ok", scope="initial", format="docx",
+                  inputSha256=sha256_file(path), checked=checked,
+                  findings=findings[:10], omitted=max(0, len(findings)-10),
+                  limits=list(dict.fromkeys(limits))[:4])
+    if not findings:
+        # Empty findings can also mean missing data. Report only measured matches.
+        report["evidence"] = {
+            "a4Sections": sum(1 for section in sections if section["isA4"]),
+            "standardLayoutSections": sum(1 for section in sections if section["preset"] == "content-a4"),
+            "fontSizePt": normal["sz"] / 2 if measured else None,
+            "exactLinePt": normal["line"] / 20 if line_count else None,
+        }
+        report["summary"] = ("初查完成，可核实的设置未见偏差。" if measured or line_count or
+                             any(s["isA4"] for s in sections) else "初查完成，现有设置不足以判断。")
+    return report
 
 
 def inspect_docx(path: Path, output_mode: str | None = None, *, initial: bool = False) -> dict:

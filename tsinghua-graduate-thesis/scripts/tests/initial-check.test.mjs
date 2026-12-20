@@ -139,3 +139,18 @@ test("Section settings and missing font sizes are not a blanket pass", t => {
   assert.equal(r.findings.length, 1);
   assert.ok(r.findings[0].location.includes("1"));
 });
+
+test("a clean initial report gives positive evidence only where measured", t => {
+  const body = para('<w:sz w:val="24"/>');
+  const full = body.replace('</w:pPr>', '<w:spacing w:lineRule="exact" w:line="400"/></w:pPr>');
+  const clean = inspect(word(t, full + sect(), styles));
+  assert.deepEqual(clean.findings, []);
+  assert.equal(clean.evidence.fontSizePt, 12);
+  assert.equal(clean.evidence.exactLinePt, 20);
+  assert.equal(clean.evidence.a4Sections, 1);
+  const missing = inspect(word(t, body + '<w:sectPr/>', styles));
+  assert.equal(missing.evidence.fontSizePt, 12);
+  assert.equal(missing.evidence.exactLinePt, null);
+  assert.equal(missing.evidence.a4Sections, 0);
+  assert.ok(missing.limits.length);
+});
