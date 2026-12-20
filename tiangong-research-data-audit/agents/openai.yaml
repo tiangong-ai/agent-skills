@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tiangong Research Data Audit"
+  short_description: "核查实验与二手数据的质量、用途匹配程度及关键结论的稳健性"
+  default_prompt: "请用 $tiangong-research-data-audit 核查这些数据能否用于本研究，复算关键结果，指出会改变结论的问题和需要补充的证据。"

@@ -18,7 +18,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: aa9ee6b2f2d9fe924de92497f86b96f5b80d6a9e
+lastReviewedCommit: eba32a06e9d579d4c8ab99ce47602b618ea5de5a
 ---
 
 # Skills Development Runbook
@@ -75,6 +75,14 @@ declared `requiredFeatures`; they do not compare package versions or digests. Us
 the resulting repository artifact is not installed with each Skill.
 
 ## Validation
+
+For Research Data Audit, run
+`python3 -m unittest discover -s tiangong-research-data-audit/scripts/tests -v`.
+The suite copies the skill without its tests, checks the documented tables
+and local reference links, and verifies that inputs remain unchanged.
+The full clean-container gate runs it as well. For method changes, check
+an independent experimental case and a secondary or mixed-data case against
+the installed instructions. Keep private research files out of fixtures.
 
 With Node 24 and Chrome or Chromium installed, run the Web Resource Acquire
 regressions using `node --test web-resource-acquire/scripts/tests/*.test.ts`.

@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: aa9ee6b2f2d9fe924de92497f86b96f5b80d6a9e
+lastReviewedCommit: eba32a06e9d579d4c8ab99ce47602b618ea5de5a
 ---
 
 # 天工 AI Skills
@@ -106,6 +106,10 @@ npm i skills -g
 - 安装清华研究生学位论文技能（支持 LaTeX 和 Word 格式检查、副本修复及 PDF 只读检查）：
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
+  ```
+- 安装[天工科研数据核查](tiangong-research-data-audit/SKILL.md)，用于实验重复与质控、系统分析二手数据适用性核查，以及判断更换数据来源会否改变结论。可独立使用，无需配置研究工作区或 API 密钥。可选离线脚本使用 Python 3.11+，支持 CSV、扁平 JSON 和简单纯值 XLSX 工作表。
+  ```bash
+  npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-research-data-audit
   ```
 - 安装天工 KB 导入工作流:
   ```bash

@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: aa9ee6b2f2d9fe924de92497f86b96f5b80d6a9e
+lastReviewedCommit: eba32a06e9d579d4c8ab99ce47602b618ea5de5a
 ---
 
 # Tiangong AI Skills
@@ -119,6 +119,10 @@ npm i skills -g
 - Install the Tsinghua graduate thesis skill for LaTeX and Word formatting, copy repairs, and read-only PDF reviews:
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
+  ```
+- Install [Tiangong Research Data Audit](tiangong-research-data-audit/SKILL.md) to check experimental replicates, secondary data fitness and whether a change of source reverses a conclusion. Its optional offline checks use Python 3.11+ and accept CSV, flat JSON and simple values-only XLSX sheets. No research setup or API keys are required.
+  ```bash
+  npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-research-data-audit
   ```
 - Install the Tiangong KB ingest workflow:
   ```bash

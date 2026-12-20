@@ -73,6 +73,7 @@
                 "./google-patents-fetch",
                 "./tiangong-auto-research",
                 "./tiangong-auto-research-workbuddy",
+                "./tiangong-research-data-audit",
                 "./fetch-meta-to-kb",
                 "./fetch-meta-from-kb",
                 "./fetch-abstract-to-kb",
