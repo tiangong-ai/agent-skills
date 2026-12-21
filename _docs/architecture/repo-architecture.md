@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-21
-lastReviewedCommit: c0ad036913b14666e177e0cef27abcca6bed64a5
+lastReviewedCommit: ea162eabd992edbfcd8fa20a9ca4d85d3e14bfba
 ---
 
 # Skills Repository Architecture
@@ -60,7 +60,10 @@ bounded coverage independently of the strict single-table statistical reader.
 Native review uses the host's visual inspection, ad hoc calculations and an
 independent challenge when available. A local helper separates source views
 from algorithm cards and records coverage and disagreements. It never launches
-a model or executes generated code. Managed workflows retain their own controls.
+a model or executes generated code. Adaptive review binds local image,
+spectrum and workbook tests to the source packet. The host follows the returned
+review stage, retaining prior findings and independent challenges in separate
+snapshots. Managed workflows retain their own controls.
 
 `tiangong-kb-ingest` is a thin orchestration Skill over an exact published
 Tiangong CLI. Its offline contract rejects stale or inconsistent CLI literals;

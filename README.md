@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-21
-lastReviewedCommit: c0ad036913b14666e177e0cef27abcca6bed64a5
+lastReviewedCommit: ea162eabd992edbfcd8fa20a9ca4d85d3e14bfba
 ---
 
 # Tiangong AI Skills
@@ -120,7 +120,7 @@ npm i skills -g
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tsinghua-graduate-thesis
   ```
-- Install [Tiangong Research Data Audit](tiangong-research-data-audit/SKILL.md) for experimental controls, secondary data fitness and research integrity. The nine basic checks use Python 3.11+ without extra packages. [Optional local forensics](tiangong-research-data-audit/references/forensics.md) uses a separate Python 3.12+ CPU environment for PDF, image, spectrum and cross-paper review. Read [publisher workbooks](tiangong-research-data-audit/references/workbooks.md) across sheets and inspect numerical patterns. A separate opt-in step can collect public supplements. The [native review workflow](tiangong-research-data-audit/references/native-review.md) adds independent visual inspection, targeted code and counter-evidence checks where the host supports them. No API keys or research setup required.
+- Install [Tiangong Research Data Audit](tiangong-research-data-audit/SKILL.md) for experimental controls, secondary data fitness and research integrity. The nine basic checks use Python 3.11+ without extra packages. [Optional local forensics](tiangong-research-data-audit/references/forensics.md) uses a separate Python 3.12+ CPU environment for PDF, image, spectrum and cross-paper review. Read [publisher workbooks](tiangong-research-data-audit/references/workbooks.md) across sheets and inspect numerical patterns. A separate opt-in step can collect public supplements. The [native review workflow](tiangong-research-data-audit/references/native-review.md) adds independent visual inspection, targeted code and counter-evidence checks where the host supports them. Combined review is the default. [Escalation](tiangong-research-data-audit/references/adaptive.md) limits follow-up work to relevant evidence. No API keys or research setup required.
   ```bash
   npx skills add https://github.com/tiangong-ai/agent-skills --skill tiangong-research-data-audit
   ```
