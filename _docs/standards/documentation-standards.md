@@ -14,7 +14,7 @@ checkPaths:
   - _docs/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-21
-lastReviewedCommit: ea162eabd992edbfcd8fa20a9ca4d85d3e14bfba
+lastReviewedCommit: fade35233b631caacbdda621ac32d7e8f9526e07
 ---
 
 # Skills Documentation Standards
