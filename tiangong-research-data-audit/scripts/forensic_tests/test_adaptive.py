@@ -113,6 +113,59 @@ class Adaptive(unittest.TestCase):
         c.update(test=dict(gain=1, offset=95))
         self.assertFalse(expected(c))
 
+    def test_preview_includes_local_and_gap_despite_long_primary_queue(self):
+        import json
+        from copy import deepcopy
+
+        from adaptive import summarize
+
+        side = dict(file="F0001", paper="P", label="Sheet", cells="C1:C8")
+        q = dict(
+            cards=[
+                dict(
+                    a=side,
+                    b=side,
+                    id=i,
+                    review="candidate",
+                    kind="numeric",
+                    test={},
+                    other_examples=0,
+                )
+                for i in range(80)
+            ]
+        )
+        sample = dict(kind="numbers", left=["F0001", "x", "B1:B7"], right=["F0002", "x", "A1:A7"])
+        obs = [dict(sample, pattern="partial") for _ in range(50)]
+        obs.extend([dict(sample, pattern="fractional"), dict(kind="grid", view="F0004@1")])
+        d = dict(observations=obs, coverage=[dict(file="F0002", kind="run-limit")])
+        original = deepcopy((q, d))
+        lines, missed = summarize(q, d, 1400)
+        shown = [json.loads(s) for s in lines]
+        self.assertEqual({r[0] for r in shown}, {"C", "D", "gap"})
+        self.assertTrue({1, 51, 52} <= {r[1] for r in shown if r[0] == "D"})
+        self.assertEqual(len(shown) + missed, 133)
+        self.assertEqual(len(set((r[0], r[1]) for r in shown)), len(shown))
+        self.assertLessEqual(sum(len(s) + 1 for s in lines), 1400)
+        self.assertEqual((q, d), original)
+        self.assertEqual(summarize(q, d, 1400), (lines, missed))
+        # The first warning cannot fit. A smaller sibling must get its
+        # turn before the high-priority queue consumes the remaining budget.
+        d["coverage"].insert(0, dict(d["coverage"][0], note="x" * 5000))
+        lines, _ = summarize(q, d, 1400)
+        head = [json.loads(line)[:2] for line in lines[:3]]
+        self.assertIn(["gap", 2], head)
+
+    def test_preview_can_skip_large_head_but_keep_small_warning(self):
+        import json
+
+        from adaptive import summarize
+
+        gap = dict(kind="run-limit", file="F0001")
+        d = dict(observations=[], coverage=[dict(gap, note="x" * 5000), gap])
+        lines, missed = summarize(dict(cards=[]), d, 256)
+        self.assertEqual([json.loads(s) for s in lines], [["gap", 2, gap]])
+        self.assertEqual(missed, 1)
+
     def test_twenty_five_each_of_four_benign_families(self):
         rng = np.random.default_rng(94102)
         for _ in range(25):

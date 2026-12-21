@@ -258,23 +258,54 @@ def summarize(queue, result, chars):
             row["windows"] = row["windows"][:1]
         if kind == "numbers" and row.get("pattern") in ("same", "affine"):
             continue
+        ref = h.get("view", h.get("left", ""))
+        source = ref[0] if isinstance(ref, list) and ref else str(ref).split("@")[0]
         cues.append(
             (
                 int(kind in ("flank", "numbers")),
-                (str(h.get("view", h.get("left", "")))[:5], kind),
+                (source, kind),
                 ["D", i, row],
             )
         )
     for i, g in enumerate(result["coverage"], 1):
         cues.append((1, (g.get("file", ""), g["kind"]), ["gap", i, g]))
+    # Give each stage a turn, then each method (including distinct numeric
+    # patterns), before one long queue can consume the whole preview.
+    methods = defaultdict(list)
+    ranked = []
+    for rank in (0, 1):
+        for row in round_robin((k, row) for a, k, row in cues if a == rank):
+            stage = row[0]
+            method = (
+                (row[2], row[6].get("pattern"))
+                if stage == "C"
+                else (row[2]["kind"], row[2].get("pattern"))
+            )
+            methods[stage, method].append(len(ranked))
+            ranked.append(row)
     lines = []
-    used = 0
-    for rank in [0, 1]:
-        for v in round_robin((k, row) for a, k, row in cues if a == rank):
-            line = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
-            if used + len(line) + 1 <= chars:
-                lines.append(line)
-                used += len(line) + 1
+    remaining = chars
+
+    def show(i):
+        nonlocal remaining
+        row = ranked[i]
+        ranked[i] = None  # A row that does not fit now cannot fit later.
+        line = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+        if len(line) + 1 > remaining:
+            return False
+        lines.append(line)
+        remaining -= len(line) + 1
+        return True
+
+    for group in round_robin((stage, indices) for (stage, _), indices in methods.items()):
+        for i in group:
+            if remaining < 10 or show(i):
+                break
+    for i, row in enumerate(ranked):
+        if remaining < 10:
+            break
+        if row is not None:
+            show(i)
     return lines, len(cues) - len(lines) + sum(
         h["kind"] == "numbers" and h.get("pattern") in ("same", "affine")
         for h in result["observations"]
@@ -369,6 +400,15 @@ def run(args):
     dump(
         dest / "coverage.json",
         dict(
+            preview=dict(
+                available={
+                    "C": len(queue["cards"]),
+                    "D": len(result["observations"]),
+                    "gap": len(result["coverage"]),
+                },
+                shown=Counter(json.loads(line)[0] for line in lines),
+                deferred=remaining,
+            ),
             unpaired=queue["unmatched"],
             not_prepared=[f["id"] for f in meta["files"] if not f["usable"]],
             structural_gaps=result["coverage"],
