@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import email.utils
 import http.client
 import json
 import math
 import os
 import re
+import shlex
 import socket
 import ssl
 import sys
 import time
 import uuid
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 from urllib import parse, request
@@ -122,6 +125,10 @@ class _NoRedirectHandler(request.HTTPRedirectHandler):
     http_error_303 = _reject_redirect
     http_error_307 = _reject_redirect
     http_error_308 = _reject_redirect
+
+
+class _TruncatedResponseError(RuntimeError):
+    """Raised when an HTTP response body ends before its declared Content-Length."""
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -470,6 +477,63 @@ def _set_response_socket_timeout(response: Any, remaining: float) -> None:
         return
 
 
+def _format_idempotency_flag(idempotency_key: str, secret: str | None = None) -> str:
+    safe_key = sanitize_diagnostic(idempotency_key, secret)
+    return f"--idempotency-key={shlex.quote(safe_key)}"
+
+
+def _format_retry_flags(
+    mode: str | None = None,
+    tier: str | None = None,
+    priority: str | None = None,
+) -> str:
+    parts: list[str] = []
+    if mode:
+        parts.append(f"--mode {mode}")
+    if tier:
+        parts.append(f"--tier {tier}")
+    if priority:
+        parts.append(f"--priority {priority}")
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def _read_error_body_bounded(
+    error: HTTPError,
+    *,
+    max_bytes: int = 8192,
+    deadline: float | None = None,
+    timeout_cap: float = STATUS_HTTP_TIMEOUT_CAP,
+    timeout_message: str | None = None,
+) -> str:
+    chunks: list[bytes] = []
+    received = 0
+    reader = getattr(error, "read1", None)
+    while received < max_bytes:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(timeout_message or "Request timed out.")
+            _set_response_socket_timeout(error, min(timeout_cap, remaining))
+        to_read = max_bytes - received
+        try:
+            chunk = reader(to_read) if callable(reader) else error.read(to_read)
+        except (TimeoutError, socket.timeout) as exc:
+            if timeout_message:
+                raise RuntimeError(timeout_message) from exc
+            break
+        except Exception:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+        if deadline is not None and deadline - time.monotonic() <= 0:
+            raise RuntimeError(timeout_message or "Request timed out.")
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        raise RuntimeError(timeout_message or "Request timed out.")
+    return b"".join(chunks).decode("utf-8", errors="replace").strip()
+
+
 def parse_api_error(
     error: HTTPError,
     *,
@@ -478,23 +542,15 @@ def parse_api_error(
     timeout_message: str | None = None,
     idempotency_key: str | None = None,
     mode: str | None = None,
+    tier: str | None = None,
+    priority: str | None = None,
 ) -> str:
-    payload = ""
-    if deadline is not None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError(timeout_message or "Request timed out.")
-        _set_response_socket_timeout(error, remaining)
-    try:
-        payload = error.read(8192).decode("utf-8", errors="replace").strip()
-    except (TimeoutError, socket.timeout) as exc:
-        if timeout_message:
-            raise RuntimeError(timeout_message) from exc
-        payload = ""
-    except Exception:
-        payload = ""
-    if deadline is not None and deadline - time.monotonic() <= 0:
-        raise RuntimeError(timeout_message or "Request timed out.")
+    payload = _read_error_body_bounded(
+        error,
+        deadline=deadline,
+        timeout_cap=STATUS_HTTP_TIMEOUT_CAP,
+        timeout_message=timeout_message,
+    )
 
     detail_obj: Any = None
     detail_text = ""
@@ -526,7 +582,7 @@ def parse_api_error(
         411: "length required; gateway requires explicit Content-Length",
         413: "file exceeds gateway upload size limit",
         415: "unsupported file format",
-        421: f"misdirected request; verify Host in {ENV_API_BASE_URL}",
+        421: f"misdirected request; verify Host in {ENV_API_BASE_URL} (reverse proxy / host check)",
         422: "validation error; check file, Idempotency-Key, tier, priority, and parameters",
         429: "in-flight task limit reached; retry later",
     }
@@ -550,12 +606,14 @@ def parse_api_error(
                 if candidate in MODE_PATHS:
                     receipt_mode = candidate
             if idempotency_key:
+                key_flag = _format_idempotency_flag(idempotency_key, secret)
                 mode_flag = f" --mode {receipt_mode}" if receipt_mode else ""
-                safe_key = sanitize_diagnostic(idempotency_key, secret)
+                retry_flags = _format_retry_flags(receipt_mode, tier, priority)
                 return (
-                    "HTTP 503 (submission publication uncertain; check receipt without "
-                    f"re-uploading via --idempotency-key {safe_key}{mode_flag}, "
-                    f"or retry the unchanged file with --idempotency-key {safe_key} if 404): "
+                    "HTTP 503 (submission publication uncertain; on cluster gateway check receipt "
+                    f"without re-uploading via {key_flag}{mode_flag}, "
+                    f"or retry the unchanged file with the same caller key and "
+                    f"{key_flag}{retry_flags} if 404): "
                     f"{reason}"
                 )
             if isinstance(receipt_path, str) and receipt_path.strip():
@@ -609,6 +667,7 @@ def _read_response_bounded(
     response: Any,
     *,
     deadline: float,
+    timeout_cap: float = TRANSFER_HTTP_TIMEOUT_CAP,
     timeout_message: str,
 ) -> bytes:
     expected_length: int | None = None
@@ -625,12 +684,13 @@ def _read_response_bounded(
 
     chunks: list[bytes] = []
     received = 0
+    reader = getattr(response, "read1", None)
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError(timeout_message)
-        _set_response_socket_timeout(response, remaining)
-        chunk = response.read(READ_CHUNK_BYTES)
+        _set_response_socket_timeout(response, min(timeout_cap, remaining))
+        chunk = reader(READ_CHUNK_BYTES) if callable(reader) else response.read(READ_CHUNK_BYTES)
         if not chunk:
             break
         chunks.append(chunk)
@@ -640,7 +700,7 @@ def _read_response_bounded(
     if deadline - time.monotonic() <= 0:
         raise RuntimeError(timeout_message)
     if expected_length is not None and received < expected_length:
-        raise RuntimeError(
+        raise _TruncatedResponseError(
             f"Truncated HTTP response body (received {received} of {expected_length} bytes)."
         )
     return b"".join(chunks)
@@ -652,13 +712,25 @@ def _parse_retry_after(headers: Any) -> float | None:
     raw = headers.get("Retry-After")
     if raw is None:
         return None
+    raw_str = str(raw).strip()
+    if not raw_str:
+        return None
     try:
-        seconds = float(str(raw).strip())
+        seconds = float(raw_str)
     except ValueError:
+        try:
+            dt = email.utils.parsedate_to_datetime(raw_str)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = dt.timestamp() - time.time()
+        return max(0.0, delta)
+    if not math.isfinite(seconds) or seconds < 0:
         return None
-    if not math.isfinite(seconds) or seconds <= 0:
-        return None
-    return min(seconds, 60.0)
+    return seconds
 
 
 def _can_retry(delay: float, deadline: float) -> bool:
@@ -678,6 +750,8 @@ def _open_json(
     retry_transient: bool = False,
     idempotency_key: str | None = None,
     mode: str | None = None,
+    tier: str | None = None,
+    priority: str | None = None,
 ) -> dict[str, Any]:
     handlers: list[Any] = [_NoRedirectHandler()]
     if insecure:
@@ -704,16 +778,31 @@ def _open_json(
                 raw_bytes = _read_response_bounded(
                     response,
                     deadline=deadline,
+                    timeout_cap=timeout_cap,
                     timeout_message=timeout_message,
                 )
             break
+        except _TruncatedResponseError:
+            if retry_transient and attempt < max_retries:
+                delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
+                if _can_retry(delay, deadline):
+                    time.sleep(delay)
+                    if deadline - time.monotonic() > 0:
+                        continue
+                    raise RuntimeError(timeout_message) from None
+            raise
         except HTTPError as exc:
             if (
                 retry_transient
                 and exc.code in TRANSIENT_HTTP_STATUSES
                 and attempt < max_retries
             ):
-                delay = _parse_retry_after(exc.headers) or TRANSIENT_GET_RETRY_DELAYS[attempt]
+                parsed_retry_after = _parse_retry_after(exc.headers)
+                delay = (
+                    parsed_retry_after
+                    if parsed_retry_after is not None
+                    else TRANSIENT_GET_RETRY_DELAYS[attempt]
+                )
                 if _can_retry(delay, deadline):
                     try:
                         exc.close()
@@ -731,12 +820,26 @@ def _open_json(
                     timeout_message=timeout_message,
                     idempotency_key=idempotency_key,
                     mode=mode,
+                    tier=tier,
+                    priority=priority,
                 )
             ) from exc
         except (TimeoutError, socket.timeout) as exc:
+            if retry_transient and attempt < max_retries and deadline - time.monotonic() > 0:
+                delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
+                if _can_retry(delay, deadline):
+                    time.sleep(delay)
+                    if deadline - time.monotonic() > 0:
+                        continue
             raise RuntimeError(timeout_message) from exc
         except URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                if retry_transient and attempt < max_retries and deadline - time.monotonic() > 0:
+                    delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
+                    if _can_retry(delay, deadline):
+                        time.sleep(delay)
+                        if deadline - time.monotonic() > 0:
+                            continue
                 raise RuntimeError(timeout_message) from exc
             if retry_transient and attempt < max_retries:
                 delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
@@ -828,10 +931,13 @@ def submit_task(
     insecure: bool = False,
 ) -> str:
     mode = PATH_TO_MODE.get(submit_path, DEFAULT_MODE)
+    key_flag = _format_idempotency_flag(idempotency_key, token)
+    retry_flags = _format_retry_flags(mode, tier, priority)
     timeout_message = (
         "Task submission timed out before receiving a task_id. "
-        f"Check receipt without re-uploading via --idempotency-key {idempotency_key} --mode {mode}, "
-        f"or retry the unchanged file with --idempotency-key {idempotency_key} if 404."
+        f"On cluster gateway check receipt without re-uploading via {key_flag} --mode {mode}, "
+        f"or retry the unchanged file with the same caller key and "
+        f"{key_flag}{retry_flags} if 404 (or directly on single-node)."
     )
     _remaining_timeout(deadline, TRANSFER_HTTP_TIMEOUT_CAP, timeout_message)
     url = build_submit_url(base_url, submit_path)
@@ -862,6 +968,8 @@ def submit_task(
         secret=token,
         idempotency_key=idempotency_key,
         mode=mode,
+        tier=tier,
+        priority=priority,
     )
     task_id = payload.get("task_id")
     if not isinstance(task_id, str) or not task_id.strip():
@@ -885,9 +993,10 @@ def lookup_receipt(
     insecure: bool = False,
 ) -> str:
     receipt_url = build_receipt_url(base_url, mode)
+    key_flag = _format_idempotency_flag(idempotency_key, token)
     timeout_message = (
         f"Receipt lookup (GET /receipts/{mode}) timed out. "
-        f"Retry with --idempotency-key {idempotency_key} --mode {mode}."
+        f"Retry with {key_flag} --mode {mode}."
     )
     req = request.Request(receipt_url, method="GET")
     req.add_header("Authorization", f"Bearer {token}")
@@ -1007,7 +1116,13 @@ def fetch_task_result(
     )
     if deadline - time.monotonic() <= 0:
         raise RuntimeError(timeout_msg)
-    return extract_fulltext(payload)
+    fulltext = extract_fulltext(payload)
+    if token and token in fulltext:
+        raise RuntimeError(
+            "API result unexpectedly reflected the configured authentication token; "
+            "refusing to emit output."
+        )
+    return fulltext
 
 
 def request_fulltext(

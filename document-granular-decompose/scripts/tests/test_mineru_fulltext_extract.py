@@ -2,21 +2,25 @@ from __future__ import annotations
 
 import email.parser
 import email.policy
+import email.utils
 import http.client
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest import mock
 from urllib import parse
+from urllib.error import URLError
 
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "mineru_fulltext_extract.py"
@@ -760,13 +764,32 @@ class MineruAsyncExtractTests(unittest.TestCase):
                 str(self.sample_pdf),
                 "--mode",
                 "two-stage",
-                "--idempotency-key",
-                "idem-cluster-503",
+                "--tier",
+                "flash",
+                "--priority",
+                "urgent",
+                "--idempotency-key=-job-503",
             ]
         )
         self.assertEqual(cluster_uncertain.returncode, 1)
         self.assertIn("503", cluster_uncertain.stderr)
-        self.assertIn("--idempotency-key idem-cluster-503 --mode two-stage", cluster_uncertain.stderr)
+        self.assertIn("--idempotency-key=-job-503 --mode two-stage", cluster_uncertain.stderr)
+        self.assertIn("--tier flash --priority urgent", cluster_uncertain.stderr)
+
+        # Following the generated leading-hyphen recovery syntax works cleanly
+        self.stub.receipt_response = (
+            200,
+            {"task_id": "11111111-2222-3333-4444-555555555555", "state": "SUCCESS"},
+        )
+        self.stub.status_responses = [
+            (200, {"task_id": "11111111-2222-3333-4444-555555555555", "state": "SUCCESS"}),
+        ]
+        self.stub.result_response = (200, {"txt": "recovered dash key"})
+        dash_recover = self.run_cli(
+            ["--idempotency-key=-job-503", "--mode", "two-stage", "--poll-interval", "0.01"]
+        )
+        self.assertEqual(dash_recover.returncode, 0, msg=f"stderr={dash_recover.stderr!r}")
+        self.assertEqual(dash_recover.stdout.strip(), "recovered dash key")
 
         legacy = self.run_cli(
             [
@@ -914,6 +937,290 @@ class MineruAsyncExtractTests(unittest.TestCase):
             )
         self.assertIn("503", str(ctx.exception))
         self.assertEqual(len([r for r in self.stub.requests if r["method"] == "POST"]), 1)
+
+    def test_transient_get_retries_on_per_attempt_timeout_and_truncated_body(self) -> None:
+        now = [0.0]
+        sleeps: list[float] = []
+
+        def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        class _FakeOKResponse:
+            def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+                self._chunks = [body]
+                self.status = 200
+                self.headers = headers or {"Content-Length": str(len(body))}
+
+            def __enter__(self) -> "_FakeOKResponse":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def read1(self, _size: int = -1) -> bytes:
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def read(self, _size: int = -1) -> bytes:
+                return self.read1(_size)
+
+        # Direct socket.timeout and URLError(socket.timeout) on GET status retry when budget remains
+        fake_opener = mock.Mock()
+        fake_opener.open.side_effect = [
+            socket.timeout("per-attempt timeout 1"),
+            URLError(socket.timeout("per-attempt timeout 2")),
+            _FakeOKResponse(b'{"task_id": "t-1", "state": "SUCCESS"}'),
+        ]
+        with (
+            mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(MODULE.time, "sleep", side_effect=fake_sleep),
+            mock.patch.object(MODULE, "TRANSIENT_GET_RETRY_DELAYS", (1.0, 2.0, 4.0, 8.0)),
+            mock.patch.object(MODULE.request, "build_opener", return_value=fake_opener),
+        ):
+            payload = MODULE.poll_task_until_success(
+                base_url="http://127.0.0.1:9",
+                task_id="t-1",
+                token="secret-token",
+                deadline=600.0,
+                poll_interval=0.1,
+            )
+        self.assertEqual(payload["state"], "SUCCESS")
+        self.assertEqual(sleeps, [1.0, 2.0])
+        self.assertEqual(fake_opener.open.call_count, 3)
+
+        # Truncated GET /result retries and succeeds on next response
+        sleeps.clear()
+        now[0] = 0.0
+        trunc_opener = mock.Mock()
+        trunc_opener.open.side_effect = [
+            _FakeOKResponse(b'{"txt":"half', headers={"Content-Length": "200"}),
+            _FakeOKResponse(b'{"txt":"recovered after truncation"}'),
+        ]
+        with (
+            mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(MODULE.time, "sleep", side_effect=fake_sleep),
+            mock.patch.object(MODULE, "TRANSIENT_GET_RETRY_DELAYS", (1.0, 2.0, 4.0, 8.0)),
+            mock.patch.object(MODULE.request, "build_opener", return_value=trunc_opener),
+        ):
+            text = MODULE.fetch_task_result(
+                base_url="http://127.0.0.1:9",
+                task_id="t-1",
+                token="secret-token",
+                deadline=600.0,
+            )
+        self.assertEqual(text, "recovered after truncation")
+        self.assertEqual(sleeps, [1.0])
+        self.assertEqual(trunc_opener.open.call_count, 2)
+
+        # POST submit timeout must never retry and must include mode/tier/priority recovery flags
+        post_opener = mock.Mock()
+        post_opener.open.side_effect = socket.timeout("submit timeout")
+        sleeps.clear()
+        now[0] = 0.0
+        with (
+            mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(MODULE.time, "sleep", side_effect=fake_sleep),
+            mock.patch.object(MODULE.request, "build_opener", return_value=post_opener),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                MODULE.submit_task(
+                    base_url="http://127.0.0.1:9",
+                    submit_path="/two_stage/task",
+                    file_path=self.sample_pdf,
+                    token="secret-token",
+                    tier="flash",
+                    priority="urgent",
+                    idempotency_key="-sub-1",
+                    deadline=600.0,
+                )
+        self.assertEqual(post_opener.open.call_count, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("--idempotency-key=-sub-1 --mode two-stage", str(ctx.exception))
+        self.assertIn("--tier flash --priority urgent", str(ctx.exception))
+
+        # Exhausted overall deadline fails immediately without sleeping
+        now[0] = 5.0
+        sleeps.clear()
+        exhausted_opener = mock.Mock()
+
+        def expire_on_open(*_args: Any, **_kwargs: Any) -> Any:
+            now[0] = 10.5
+            raise socket.timeout("deadline crossed")
+
+        exhausted_opener.open.side_effect = expire_on_open
+        with (
+            mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(MODULE.time, "sleep", side_effect=fake_sleep),
+            mock.patch.object(MODULE.request, "build_opener", return_value=exhausted_opener),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                MODULE.poll_task_until_success(
+                    base_url="http://127.0.0.1:9",
+                    task_id="t-expired",
+                    token="secret-token",
+                    deadline=10.0,
+                )
+        self.assertIn("timed out", str(ctx.exception).lower())
+        self.assertEqual(exhausted_opener.open.call_count, 1)
+        self.assertEqual(sleeps, [])
+
+    def test_retry_after_honors_full_delay_http_date_and_budget_bounds(self) -> None:
+        # Retry-After: 120 with only 90s remaining must NOT shorten to 60s and retry
+        self.stub.status_responses = [
+            (429, {"detail": "Window full"}),
+            (200, {"task_id": "ra-1", "state": "SUCCESS"}),
+        ]
+        self.stub.response_headers["status"] = {"Retry-After": "120"}
+        now = [0.0]
+        sleeps: list[float] = []
+        with (
+            mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(MODULE.time, "sleep", side_effect=sleeps.append),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                MODULE.poll_task_until_success(
+                    base_url=self.stub.base_url,
+                    task_id="ra-1",
+                    token="secret-token",
+                    deadline=90.0,
+                )
+        self.assertIn("429", str(ctx.exception))
+        self.assertEqual(sleeps, [])
+
+        # Retry-After HTTP-date and Retry-After: 0 parsing
+        base_now = datetime(2026, 12, 29, 4, 0, 0, tzinfo=timezone.utc)
+        future_hdr = email.utils.format_datetime(base_now + timedelta(seconds=75), usegmt=True)
+        with mock.patch.object(MODULE.time, "time", return_value=base_now.timestamp()):
+            parsed_date = MODULE._parse_retry_after({"Retry-After": future_hdr})
+        self.assertIsNotNone(parsed_date)
+        self.assertAlmostEqual(parsed_date or 0.0, 75.0, places=1)
+        self.assertEqual(MODULE._parse_retry_after({"Retry-After": "120"}), 120.0)
+        self.assertEqual(MODULE._parse_retry_after({"Retry-After": "0"}), 0.0)
+        self.assertIsNone(MODULE._parse_retry_after({"Retry-After": "not-a-date"}))
+        self.assertIsNone(MODULE._parse_retry_after({"Retry-After": "-5"}))
+
+        # Retry-After: 0 retries immediately without substituting default backoff
+        self.stub._status_index = 0
+        self.stub.status_responses = [
+            (429, {"detail": "Retry now"}),
+            (200, {"task_id": "ra-0", "state": "SUCCESS"}),
+        ]
+        self.stub.response_headers["status"] = {"Retry-After": "0"}
+        sleeps.clear()
+        with (
+            mock.patch.object(MODULE.time, "sleep", side_effect=sleeps.append),
+        ):
+            payload = MODULE.poll_task_until_success(
+                base_url=self.stub.base_url,
+                task_id="ra-0",
+                token="secret-token",
+                deadline=MODULE.time.monotonic() + 30.0,
+            )
+        self.assertEqual(payload["state"], "SUCCESS")
+        self.assertEqual(sleeps, [0.0])
+
+    def test_bounded_incremental_read1_and_per_attempt_socket_cap(self) -> None:
+        now = [0.0]
+        timeouts_seen: list[float] = []
+
+        class _FakeSock:
+            def settimeout(self, value: float) -> None:
+                timeouts_seen.append(value)
+
+        class _FakeRaw:
+            def __init__(self) -> None:
+                self._sock = _FakeSock()
+
+        class _FakeFP:
+            def __init__(self) -> None:
+                self.raw = _FakeRaw()
+
+        class _SlowIncrementalResponse:
+            def __init__(self) -> None:
+                self.fp = _FakeFP()
+                self.headers = {}
+                self._calls = 0
+
+            def read1(self, _size: int = -1) -> bytes:
+                self._calls += 1
+                now[0] += 0.6
+                return b"x"
+
+            def read(self, _size: int = -1) -> bytes:
+                raise AssertionError("read1() must be preferred over buffered read()")
+
+        # Deadline of 2.0s triggers right after crossing 2.0s (not after 6.5s)
+        slow_resp = _SlowIncrementalResponse()
+        with mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(RuntimeError) as ctx:
+                MODULE._read_response_bounded(
+                    slow_resp,
+                    deadline=2.0,
+                    timeout_cap=20.0,
+                    timeout_message="bounded read timed out",
+                )
+        self.assertIn("bounded read timed out", str(ctx.exception))
+        self.assertLessEqual(now[0], 2.5)
+        self.assertGreaterEqual(slow_resp._calls, 3)
+
+        # Socket timeout stays capped at timeout_cap (20.0s) even when 500s remain
+        timeouts_seen.clear()
+        now[0] = 0.0
+
+        class _QuickResponse:
+            def __init__(self) -> None:
+                self.fp = _FakeFP()
+                self.headers = {"Content-Length": "2"}
+                self._done = False
+
+            def read1(self, _size: int = -1) -> bytes:
+                if self._done:
+                    return b""
+                self._done = True
+                return b"{}"
+
+        with mock.patch.object(MODULE.time, "monotonic", side_effect=lambda: now[0]):
+            data = MODULE._read_response_bounded(
+                _QuickResponse(),
+                deadline=500.0,
+                timeout_cap=20.0,
+                timeout_message="unused",
+            )
+        self.assertEqual(data, b"{}")
+        self.assertTrue(timeouts_seen)
+        self.assertTrue(all(t <= 20.0 for t in timeouts_seen), msg=f"timeouts={timeouts_seen}")
+
+    def test_successful_result_rejects_reflected_auth_token(self) -> None:
+        token = "secret-reflect-token-999"
+        self.stub.status_responses = [
+            (200, {"task_id": "reflect-1", "state": "SUCCESS"}),
+        ]
+        # Case 1: reflected in txt field (stdout)
+        self.stub.result_response = (200, {"txt": f"doc text leaked {token} here"})
+        proc_txt = self.run_cli(
+            ["--task-id", "reflect-1", "--poll-interval", "0.01"],
+            env_overrides={"UNSTRUCTURED_AUTH_TOKEN": token},
+        )
+        self.assertEqual(proc_txt.returncode, 1)
+        self.assertNotIn(token, proc_txt.stdout)
+        self.assertNotIn(token, proc_txt.stderr)
+        self.assertIn("authentication token", proc_txt.stderr.lower())
+
+        # Case 2: reflected in result[].text fallback (--output must not be written)
+        self.stub._status_index = 0
+        self.stub.result_response = (
+            200,
+            {"result": [{"text": f"chunk leaked {token}", "page_number": 1}]},
+        )
+        out_path = Path(self.temp_dir.name) / "must-not-exist.txt"
+        proc_chunks = self.run_cli(
+            ["--task-id", "reflect-1", "--output", str(out_path), "--poll-interval", "0.01"],
+            env_overrides={"UNSTRUCTURED_AUTH_TOKEN": token},
+        )
+        self.assertEqual(proc_chunks.returncode, 1)
+        self.assertNotIn(token, proc_chunks.stdout)
+        self.assertNotIn(token, proc_chunks.stderr)
+        self.assertFalse(out_path.exists())
 
 
 if __name__ == "__main__":

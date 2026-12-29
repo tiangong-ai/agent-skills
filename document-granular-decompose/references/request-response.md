@@ -16,8 +16,8 @@
 | `two-stage` (recommended for image descriptions) | `POST /two_stage/task` | Multipart form fields (`chunk_type=false`, `return_txt=true`) | `GET /receipts/two-stage` |
 | `images` (ordinary image enhancement) | `POST /mineru_with_images/task?chunk_type=false&return_txt=true` | URL query parameters | `GET /receipts/images` |
 
-- Default newly created gateway API keys authorize `parse` + `normal` priority; `two-stage`, `images`, and `urgent` require explicit key policy grants.
-- Note the path punctuation: submit uses underscore `/two_stage/task`, while receipt lookup uses hyphen `/receipts/two-stage`.
+- Permissions are project-scoped: newly created gateway projects default to `parse` + `normal` priority (additional keys created for a project inherit that project's policy); `two-stage`, `images`, and `urgent` require explicit project policy grants.
+- Note the path punctuation: submit uses underscore `/two_stage/task`, while cluster receipt lookup uses hyphen `/receipts/two-stage`.
 - Headers:
   - `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`
   - `Idempotency-Key: <1..200 printable non-space ASCII chars; auto-generated UUID4 if omitted>`
@@ -42,21 +42,23 @@ Submission response shape:
 }
 ```
 
-## Receipt Lookup (No Re-Upload)
+## Receipt Lookup (Cluster Gateway Only, No Re-Upload)
 
 - `GET ${UNSTRUCTURED_API_BASE_URL}/receipts/{mode}` (`parse`, `two-stage`, or `images`)
 - Headers:
   - `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`
   - `Idempotency-Key: <original Idempotency-Key>`
-- Returns `200` with `{"task_id": "...", "state": "...", ...}` when the original submission was recorded, or `404` when no submission exists under that caller, mode, and key.
-- Invoke without `--file` using `--idempotency-key <key> --mode <mode>` to look up `task_id` and resume polling/downloading without re-uploading.
+- Registered by the cluster gateway only; single-node deployments do not mount `/receipts/{mode}` and return `404`.
+- On cluster gateways, returns `200` with `{"task_id": "...", "state": "...", ...}` when the original submission was recorded, or `404` when no submission exists under that caller, mode, and key.
+- Invoke without `--file` using `--idempotency-key=<key> --mode <mode>` (with the same caller key) to look up `task_id` and resume polling/downloading without re-uploading. If retrying a submission after a cluster receipt `404` (or after a lost single-node POST response), reuse the exact original file, caller key, `--idempotency-key=<key>`, `--mode`, `--tier`, and `--priority` to avoid creating a duplicate task or triggering `409`.
+- On single-node deployments, uncertain `503` responses return `detail.task_id`, which can be resumed directly via `--task-id <task_id>`.
 
 ## Status Polling
 
 - `GET ${UNSTRUCTURED_API_BASE_URL}/tasks/{task_id}/status`
 - Header: `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`
 - Active states (`PENDING`, `STARTED`): continue polling with bounded backoff within `--timeout`.
-- Transient `GET` failures (`429`, `502`, `503`, `504`, or brief transport errors) use bounded backoff retries within `--timeout` (respecting `Retry-After` when present). `POST` submissions are never auto-retried.
+- Transient `GET` failures (`429`, `502`, `503`, `504`, per-attempt socket timeouts, truncated responses, or brief transport errors) use bounded backoff retries within `--timeout` (honoring `Retry-After` seconds or HTTP-date without shortening it; stopping if the requested delay exceeds remaining budget). `POST` submissions are never auto-retried.
 - `SUCCESS`: proceed to download `/tasks/{task_id}/result`.
 - Any other terminal state (`FAILURE`, `REVOKED`, `EXPIRED`, etc.): exit `1` with state and error details.
 - Existing tasks can be resumed directly without re-uploading via `--task-id <task_id>`.
@@ -93,7 +95,7 @@ Fulltext extraction rules:
 - `409`: idempotency conflict (different file/params for same key) or `/result` requested before `SUCCESS`.
 - `410`: task or idempotency record expired.
 - `411` / `413`: missing `Content-Length` or upload exceeds key size limit.
-- `421`: unknown `Host` header.
-- `422`: invalid `Idempotency-Key`, filename, enum value, or parameter placement.
+- `421`: misdirected request / unknown `Host` header (reverse-proxy deployment check).
+- `422`: invalid `Idempotency-Key`, filename, or enum value (note: misplaced optional `chunk_type`/`return_txt` flags may be ignored by FastAPI instead of raising `422`, falling back to server defaults).
 - `429`: caller in-flight window full (`Retry-After` header returned).
 - `503`: service unavailable or uncertain publication (`detail.receipt` on cluster gateway; `detail.task_id` on single-node).
