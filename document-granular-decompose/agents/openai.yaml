@@ -1,4 +1,4 @@
 interface:
   display_name: "Document Granular Decompose"
-  short_description: "Parse docs to fulltext via MinerU"
-  default_prompt: "Use $document-granular-decompose to call /mineru_with_images with return_txt=true and return fulltext only from the response."
+  short_description: "Parse docs to fulltext via async MinerU API"
+  default_prompt: "Use $document-granular-decompose to submit a local document to the async TianGong Unstructured task API, poll until completion, and return plain fulltext only."
