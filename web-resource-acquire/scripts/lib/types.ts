@@ -115,6 +115,7 @@ export interface AcquireResult {
   discoveredLinks?: ExtractedLink[];
   networkResources?: NetworkResourceEntry[];
   manifestPath?: string;
+  tmpDir?: string;
   snapshotPath?: string;
   watchDir?: string;
   nextCommand?: string;

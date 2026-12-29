@@ -25,7 +25,10 @@ Progressively acquire web pages or downloadable files (EPDs, industry reports, t
    checks the content against the expected file type. For an extensionless
    export, the server's filename and content type can identify the file.
 2. Use headless Chromium for rendered pages, selectors and `--capture-network`.
-   Each run uses an isolated browser context and a checked GET transport.
+   Each run uses an isolated browser context, an OS-temp profile/download
+   staging directory outside `--out-dir` (retained and reported via `tmpDir`
+   only when `--keep-tmp` is passed; rejected if `TMPDIR` overlaps `--out-dir`),
+   and a checked GET transport.
    Unsupported network actions require a manual handoff. A caller-supplied
    `--cdp-url` supports isolated loopback fixtures. For a signed-in site,
    use the headed workflow in [the handoff guide](references/headed-handoff.md).
