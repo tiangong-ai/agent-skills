@@ -7,6 +7,7 @@ import http.client
 import importlib.util
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -1221,6 +1222,124 @@ class MineruAsyncExtractTests(unittest.TestCase):
         self.assertNotIn(token, proc_chunks.stdout)
         self.assertNotIn(token, proc_chunks.stderr)
         self.assertFalse(out_path.exists())
+
+    def test_max_length_and_quote_heavy_idempotency_key_recovery_not_truncated(self) -> None:
+        max_key = "k" * 200
+        quote_key = "'q" * 50  # 100 chars, expands heavily under shlex.quote
+        self.stub.submit_response = (
+            503,
+            {"detail": {"publication": "uncertain", "receipt": "/receipts/two-stage"}},
+        )
+        for key in (max_key, quote_key):
+            proc = self.run_cli(
+                [
+                    "--file",
+                    str(self.sample_pdf),
+                    "--mode",
+                    "two-stage",
+                    "--tier",
+                    "flash",
+                    "--priority",
+                    "urgent",
+                    f"--idempotency-key={key}",
+                ]
+            )
+            self.assertEqual(proc.returncode, 1)
+            expected_flag = f"--idempotency-key={shlex.quote(key)}"
+            self.assertEqual(proc.stderr.count(expected_flag), 2, msg=proc.stderr)
+            self.assertIn(
+                f"{expected_flag} --mode two-stage --tier flash --priority urgent",
+                proc.stderr,
+            )
+            parsed = MODULE.parse_args(
+                shlex.split(f"{expected_flag} --mode two-stage --tier flash --priority urgent")
+            )
+            self.assertEqual(parsed.idempotency_key, key)
+            self.assertEqual(parsed.mode, "two-stage")
+            self.assertEqual(parsed.tier, "flash")
+            self.assertEqual(parsed.priority, "urgent")
+
+    def test_http_error_stalled_body_respects_socket_timeout_cap(self) -> None:
+        from urllib.error import HTTPError
+
+        s_client, s_server = socket.socketpair()
+        s_client.settimeout(0.4)
+
+        def send_headers_and_stall() -> None:
+            try:
+                s_server.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 100\r\n\r\n"
+                )
+                MODULE.time.sleep(0.5)
+            except OSError:
+                pass
+            finally:
+                s_server.close()
+
+        thread = threading.Thread(target=send_headers_and_stall, daemon=True)
+        thread.start()
+        resp = http.client.HTTPResponse(s_client)
+        try:
+            resp.begin()
+            err = HTTPError(
+                "http://127.0.0.1/mineru/task",
+                503,
+                "Service Unavailable",
+                resp.headers,
+                resp,
+            )
+            start = MODULE.time.monotonic()
+            with mock.patch.object(MODULE, "STATUS_HTTP_TIMEOUT_CAP", 0.05):
+                try:
+                    msg = MODULE.parse_api_error(
+                        err,
+                        deadline=start + 0.08,
+                        timeout_message="error body timed out",
+                    )
+                    self.assertIn("503", msg)
+                except RuntimeError as exc:
+                    self.assertIn("timed out", str(exc).lower())
+            elapsed = MODULE.time.monotonic() - start
+            self.assertLess(elapsed, 0.22, msg=f"HTTPError stalled for {elapsed:.3f}s")
+        finally:
+            resp.close()
+            s_client.close()
+
+    def test_chunked_http_response_fragmented_framing_enforces_deadline(self) -> None:
+        s_client, s_server = socket.socketpair()
+        s_client.settimeout(1.0)
+
+        def send_fragmented_chunks() -> None:
+            try:
+                s_server.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                for part in (b"4", b"\r", b"\n", b"a", b"b", b"c", b"d", b"\r\n", b"0\r\n\r\n"):
+                    MODULE.time.sleep(0.05)
+                    s_server.sendall(part)
+            except OSError:
+                pass
+            finally:
+                s_server.close()
+
+        thread = threading.Thread(target=send_fragmented_chunks, daemon=True)
+        thread.start()
+        resp = http.client.HTTPResponse(s_client)
+        try:
+            resp.begin()
+            start = MODULE.time.monotonic()
+            with self.assertRaises((RuntimeError, TimeoutError)):
+                MODULE._read_response_bounded(
+                    resp,
+                    deadline=start + 0.12,
+                    timeout_cap=5.0,
+                    timeout_message="chunked deadline exceeded",
+                )
+            elapsed = MODULE.time.monotonic() - start
+            self.assertLess(elapsed, 0.20, msg=f"Chunked read exceeded deadline: {elapsed:.3f}s")
+        finally:
+            resp.close()
+            s_client.close()
 
 
 if __name__ == "__main__":

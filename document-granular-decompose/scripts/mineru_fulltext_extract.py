@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import email.utils
 import http.client
 import json
@@ -18,7 +19,7 @@ import time
 import uuid
 from datetime import timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib import parse, request
 from urllib.error import HTTPError, URLError
 
@@ -249,10 +250,14 @@ def load_auth_token() -> str:
     return token
 
 
+def redact_secret(text: str, secret: str | None = None) -> str:
+    if not secret:
+        return text
+    return re.sub(re.escape(secret), "[REDACTED]", text, flags=re.IGNORECASE)
+
+
 def sanitize_diagnostic(text: str, secret: str | None = None) -> str:
-    cleaned = text
-    if secret:
-        cleaned = re.sub(re.escape(secret), "[REDACTED]", cleaned, flags=re.IGNORECASE)
+    cleaned = redact_secret(text, secret)
     if len(cleaned) > MAX_ERROR_DETAIL_CHARS:
         cleaned = cleaned[:MAX_ERROR_DETAIL_CHARS] + "...(truncated)"
     return cleaned
@@ -466,19 +471,87 @@ def _format_detail(detail: Any, secret: str | None = None) -> str:
     return sanitize_diagnostic(raw, secret)
 
 
+def _extract_response_raw_and_socket(response: Any) -> tuple[Any | None, Any | None]:
+    curr = response
+    seen: set[int] = set()
+    for _ in range(5):
+        if curr is None or id(curr) in seen:
+            break
+        seen.add(id(curr))
+        raw = getattr(curr, "raw", None)
+        if raw is not None:
+            sock = getattr(raw, "_sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                return raw, sock
+        sock = getattr(curr, "_sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            return (curr if hasattr(curr, "readinto") else None), sock
+        curr = getattr(curr, "fp", None)
+    return None, None
+
+
 def _set_response_socket_timeout(response: Any, remaining: float) -> None:
     try:
-        fp = getattr(response, "fp", None)
-        raw = getattr(fp, "raw", None)
-        sock = getattr(raw, "_sock", None)
-        if sock is not None and hasattr(sock, "settimeout"):
+        _, sock = _extract_response_raw_and_socket(response)
+        if sock is not None:
             sock.settimeout(max(0.001, remaining))
     except Exception:
         return
 
 
+@contextlib.contextmanager
+def _bounded_transport_reads(
+    response: Any,
+    *,
+    deadline: float | None,
+    timeout_cap: float,
+) -> Iterator[None]:
+    if deadline is None:
+        yield
+        return
+    raw, sock = _extract_response_raw_and_socket(response)
+    attempt_deadline = min(deadline, time.monotonic() + timeout_cap)
+    if sock is not None:
+        remaining = attempt_deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Read deadline exceeded")
+        try:
+            sock.settimeout(max(0.001, remaining))
+        except Exception:
+            pass
+    orig_readinto = getattr(raw, "readinto", None) if raw is not None else None
+    patched = False
+    if raw is not None and sock is not None and callable(orig_readinto):
+        def _bounded_readinto(buf: Any) -> Any:
+            rem = attempt_deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("Read deadline exceeded")
+            try:
+                sock.settimeout(max(0.001, rem))
+            except Exception:
+                pass
+            result = orig_readinto(buf)
+            if attempt_deadline - time.monotonic() <= 0:
+                raise TimeoutError("Read deadline exceeded")
+            return result
+
+        try:
+            setattr(raw, "readinto", _bounded_readinto)
+            patched = True
+        except Exception:
+            patched = False
+    try:
+        yield
+    finally:
+        if patched and raw is not None:
+            try:
+                setattr(raw, "readinto", orig_readinto)
+            except Exception:
+                pass
+
+
 def _format_idempotency_flag(idempotency_key: str, secret: str | None = None) -> str:
-    safe_key = sanitize_diagnostic(idempotency_key, secret)
+    safe_key = redact_secret(idempotency_key, secret)
     return f"--idempotency-key={shlex.quote(safe_key)}"
 
 
@@ -507,28 +580,40 @@ def _read_error_body_bounded(
 ) -> str:
     chunks: list[bytes] = []
     received = 0
-    reader = getattr(error, "read1", None)
-    while received < max_bytes:
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError(timeout_message or "Request timed out.")
-            _set_response_socket_timeout(error, min(timeout_cap, remaining))
-        to_read = max_bytes - received
-        try:
-            chunk = reader(to_read) if callable(reader) else error.read(to_read)
-        except (TimeoutError, socket.timeout) as exc:
-            if timeout_message:
-                raise RuntimeError(timeout_message) from exc
-            break
-        except Exception:
-            break
-        if not chunk:
-            break
-        chunks.append(chunk)
-        received += len(chunk)
+    source = getattr(error, "fp", None) or error
+    reader = getattr(source, "read1", None)
+    attempt_deadline = (
+        min(deadline, time.monotonic() + timeout_cap) if deadline is not None else None
+    )
+    try:
+        with _bounded_transport_reads(error, deadline=deadline, timeout_cap=timeout_cap):
+            while received < max_bytes:
+                if deadline is not None and attempt_deadline is not None:
+                    now = time.monotonic()
+                    if deadline - now <= 0:
+                        raise RuntimeError(timeout_message or "Request timed out.")
+                    attempt_rem = attempt_deadline - now
+                    if attempt_rem <= 0:
+                        break
+                    _set_response_socket_timeout(error, attempt_rem)
+                to_read = max_bytes - received
+                try:
+                    chunk = reader(to_read) if callable(reader) else source.read(to_read)
+                except (TimeoutError, socket.timeout) as exc:
+                    if deadline is not None and deadline - time.monotonic() <= 0:
+                        raise RuntimeError(timeout_message or "Request timed out.") from exc
+                    break
+                except Exception:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                received += len(chunk)
+                if deadline is not None and deadline - time.monotonic() <= 0:
+                    raise RuntimeError(timeout_message or "Request timed out.")
+    except (TimeoutError, socket.timeout) as exc:
         if deadline is not None and deadline - time.monotonic() <= 0:
-            raise RuntimeError(timeout_message or "Request timed out.")
+            raise RuntimeError(timeout_message or "Request timed out.") from exc
     if deadline is not None and deadline - time.monotonic() <= 0:
         raise RuntimeError(timeout_message or "Request timed out.")
     return b"".join(chunks).decode("utf-8", errors="replace").strip()
@@ -685,18 +770,31 @@ def _read_response_bounded(
     chunks: list[bytes] = []
     received = 0
     reader = getattr(response, "read1", None)
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError(timeout_message)
-        _set_response_socket_timeout(response, min(timeout_cap, remaining))
-        chunk = reader(READ_CHUNK_BYTES) if callable(reader) else response.read(READ_CHUNK_BYTES)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        received += len(chunk)
-        if deadline - time.monotonic() <= 0:
-            raise RuntimeError(timeout_message)
+    attempt_deadline = min(deadline, time.monotonic() + timeout_cap)
+    with _bounded_transport_reads(response, deadline=deadline, timeout_cap=timeout_cap):
+        while True:
+            now = time.monotonic()
+            remaining = deadline - now
+            if remaining <= 0:
+                raise RuntimeError(timeout_message)
+            attempt_rem = attempt_deadline - now
+            if attempt_rem <= 0:
+                raise TimeoutError("Per-attempt read timeout exceeded")
+            _set_response_socket_timeout(response, min(timeout_cap, attempt_rem))
+            chunk = (
+                reader(READ_CHUNK_BYTES)
+                if callable(reader)
+                else response.read(READ_CHUNK_BYTES)
+            )
+            if not chunk:
+                break
+            chunks.append(chunk)
+            received += len(chunk)
+            now_after = time.monotonic()
+            if deadline - now_after <= 0:
+                raise RuntimeError(timeout_message)
+            if attempt_deadline - now_after <= 0:
+                raise TimeoutError("Per-attempt read timeout exceeded")
     if deadline - time.monotonic() <= 0:
         raise RuntimeError(timeout_message)
     if expected_length is not None and received < expected_length:
@@ -1150,7 +1248,7 @@ def request_fulltext(
         if file_path is not None:
             resolved_key = validate_idempotency_key(idempotency_key)
             print(
-                f"Idempotency-Key: {sanitize_diagnostic(resolved_key, token)}",
+                f"Idempotency-Key: {redact_secret(resolved_key, token)}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1166,7 +1264,7 @@ def request_fulltext(
                 insecure=insecure,
             )
             print(
-                f"Task ID: {sanitize_diagnostic(active_task_id, token)}",
+                f"Task ID: {redact_secret(active_task_id, token)}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1182,7 +1280,7 @@ def request_fulltext(
                 insecure=insecure,
             )
             print(
-                f"Task ID: {sanitize_diagnostic(active_task_id, token)}",
+                f"Task ID: {redact_secret(active_task_id, token)}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1257,7 +1355,7 @@ def main(argv: list[str] | None = None) -> int:
         elif has_idempotency_key:
             resolved_key = validate_idempotency_key(args.idempotency_key)
     except ValueError as exc:
-        print(sanitize_diagnostic(str(exc), raw_token_for_redaction), file=sys.stderr)
+        print(redact_secret(str(exc), raw_token_for_redaction), file=sys.stderr)
         return 2
 
     file_path: Path | None = None
@@ -1285,7 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
                 insecure=bool(args.insecure),
             )
         except RuntimeError as exc:
-            print(sanitize_diagnostic(str(exc), token), file=sys.stderr)
+            print(redact_secret(str(exc), token), file=sys.stderr)
             return 1
         safe_ready: dict[str, Any] = {"status": "ready"}
         for flag in ("parse", "images"):
@@ -1312,7 +1410,7 @@ def main(argv: list[str] | None = None) -> int:
             verify_ready=bool(args.check_ready),
         )
     except RuntimeError as exc:
-        print(sanitize_diagnostic(str(exc), token), file=sys.stderr)
+        print(redact_secret(str(exc), token), file=sys.stderr)
         return 1
 
     if args.output:

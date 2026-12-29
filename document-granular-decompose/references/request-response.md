@@ -16,12 +16,12 @@
 | `two-stage` (recommended for image descriptions) | `POST /two_stage/task` | Multipart form fields (`chunk_type=false`, `return_txt=true`) | `GET /receipts/two-stage` |
 | `images` (ordinary image enhancement) | `POST /mineru_with_images/task?chunk_type=false&return_txt=true` | URL query parameters | `GET /receipts/images` |
 
-- Permissions are project-scoped: newly created gateway projects default to `parse` + `normal` priority (additional keys created for a project inherit that project's policy); `two-stage`, `images`, and `urgent` require explicit project policy grants.
+- On cluster gateways, permissions are project-scoped: newly created gateway projects default to `parse` + `normal` priority (additional keys created for a project inherit that project's policy); `two-stage`, `images`, and `urgent` require explicit project policy grants. Single-node deployments use separately configured Bearer authentication without cluster project-policy middleware.
 - Note the path punctuation: submit uses underscore `/two_stage/task`, while cluster receipt lookup uses hyphen `/receipts/two-stage`.
 - Headers:
   - `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`
   - `Idempotency-Key: <1..200 printable non-space ASCII chars; auto-generated UUID4 if omitted>`
-  - `Content-Length` (automatically sent for buffered multipart body; chunked uploads without `Content-Length` return `411`)
+  - `Content-Length` (automatically sent for buffered multipart body; cluster gateways enforce explicit `Content-Length` on `/task` uploads and return `411` if absent)
 - Multipart form fields:
   - `file` (required)
   - `tier` (`flash`, `basic`, `standard`, or `advanced`; default `advanced`, env `UNSTRUCTURED_TIER`)
@@ -90,12 +90,12 @@ Fulltext extraction rules:
 
 - `400`: unsupported file type or missing extension.
 - `401`: invalid, expired, or legacy gateway API key.
-- `403`: API key lacks permission for the selected mode or priority (or requires `urgent`).
-- `404`: unknown task ID, unknown receipt, or disallowed route.
+- `403`: (cluster gateway) API key/project lacks permission for the selected mode or priority (or requires `urgent`).
+- `404`: unknown task ID, unknown receipt (or `/receipts/{mode}` called against a single-node deployment), or disallowed route.
 - `409`: idempotency conflict (different file/params for same key) or `/result` requested before `SUCCESS`.
 - `410`: task or idempotency record expired.
-- `411` / `413`: missing `Content-Length` or upload exceeds key size limit.
+- `411` / `413`: (cluster gateway) missing `Content-Length` or upload exceeds configured project size limit.
 - `421`: misdirected request / unknown `Host` header (reverse-proxy deployment check).
 - `422`: invalid `Idempotency-Key`, filename, or enum value (note: misplaced optional `chunk_type`/`return_txt` flags may be ignored by FastAPI instead of raising `422`, falling back to server defaults).
-- `429`: caller in-flight window full (`Retry-After` header returned).
+- `429`: (cluster gateway) caller in-flight window full (`Retry-After` header returned).
 - `503`: service unavailable or uncertain publication (`detail.receipt` on cluster gateway; `detail.task_id` on single-node).
