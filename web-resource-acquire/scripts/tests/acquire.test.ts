@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1051,5 +1051,266 @@ test("auto mode reports an unmet selector instead of accepting the HTTP page", a
   } finally {
     await fixture.close();
     await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+async function walkTree(dir: string, prefix = ""): Promise<Array<{ rel: string; isSymlink: boolean; isDir: boolean }>> {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const found: Array<{ rel: string; isSymlink: boolean; isDir: boolean }> = [];
+  for (const name of entries) {
+    const full = path.join(dir, name);
+    const rel = prefix ? `${prefix}/${name}` : name;
+    let st;
+    try {
+      st = await lstat(full);
+    } catch {
+      continue;
+    }
+    found.push({ rel, isSymlink: st.isSymbolicLink(), isDir: st.isDirectory() });
+    if (st.isDirectory() && !st.isSymbolicLink()) {
+      found.push(...(await walkTree(full, rel)));
+    }
+  }
+  return found;
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test("SIGKILL mid-run leaves zero symlinks and zero .acquire-tmp-* inside --out-dir", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX SIGKILL regression test");
+    return;
+  }
+  const browser = discoverBrowserBinary();
+  if (!browser) {
+    t.skip("No local Chrome/Chromium binary found");
+    return;
+  }
+
+  const baseTmp =
+    Buffer.byteLength(os.tmpdir()) <= 50
+      ? os.tmpdir()
+      : existsSync("/tmp")
+        ? "/tmp"
+        : os.tmpdir();
+  const shortTmpBase = await mkdtemp(path.join(baseTmp, "wra-kill-"));
+  const isolatedTmpDir = path.join(shortTmpBase, "t");
+  const outDir = path.join(shortTmpBase, "out");
+  const pidFile = path.join(shortTmpBase, "browser.pid");
+  const wrapperBin = path.join(shortTmpBase, "chrome-wrapper.sh");
+  await mkdir(isolatedTmpDir, { recursive: true, mode: 0o700 });
+  await mkdir(outDir, { recursive: true, mode: 0o700 });
+  await writeFile(
+    wrapperBin,
+    `#!/bin/sh\nprintf '%s\\n' "$$" > ${JSON.stringify(pidFile)}\nexec ${JSON.stringify(browser.executablePath)} "$@"\n`,
+    { mode: 0o700 },
+  );
+  await chmod(wrapperBin, 0o700);
+
+  let resolveArrived!: () => void;
+  const arrived = new Promise<void>((resolve) => {
+    resolveArrived = resolve;
+  });
+  const openResponses: http.ServerResponse[] = [];
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.write("<!doctype html><html><body><p>loading</p>");
+    openResponses.push(res);
+    resolveArrived();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+
+  const child = spawn(
+    process.execPath,
+    [
+      ACQUIRE_SCRIPT,
+      "fetch",
+      "--url",
+      `http://127.0.0.1:${addr.port}/slow-page`,
+      "--kind",
+      "page",
+      "--mode",
+      "headless",
+      "--browser-bin",
+      wrapperBin,
+      "--allow-private-ip",
+      "--timeout-sec",
+      "20",
+      "--out-dir",
+      outDir,
+      "--json",
+    ],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
+      detached: true,
+      env: {
+        ...process.env,
+        TMPDIR: isolatedTmpDir,
+        MAC_CHROMIUM_TMPDIR: outDir,
+      },
+    },
+  );
+  child.stdout?.resume();
+  child.stderr?.resume();
+
+  let raceTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Wait until headless Chrome has started and hit the local HTTP fixture
+    const winner = await Promise.race([
+      arrived.then(() => "arrived"),
+      new Promise<string>((resolve) =>
+        child.once("exit", (code, sig) => resolve(`exited:${code}:${sig}`)),
+      ),
+      new Promise<string>((resolve) => {
+        raceTimer = setTimeout(() => resolve("timeout"), 15000);
+      }),
+    ]);
+    if (raceTimer) clearTimeout(raceTimer);
+    assert.equal(winner, "arrived", `expected headless Chrome to hit fixture, got ${winner}`);
+
+    // Verify mid-run state before SIGKILL: actual profile/downloads live under isolatedTmpDir, not outDir
+    const preKillTmpEntries = await readdir(isolatedTmpDir);
+    const wraRunName = preKillTmpEntries.find((name) => name.startsWith("wra-"));
+    assert.ok(
+      wraRunName,
+      `expected wra-* temp run dir under TMPDIR (${isolatedTmpDir}), found ${JSON.stringify(preKillTmpEntries)}`,
+    );
+    assert.equal(existsSync(path.join(isolatedTmpDir, wraRunName!, "profile")), true);
+    assert.equal(existsSync(path.join(isolatedTmpDir, wraRunName!, "downloads")), true);
+    assert.deepEqual(await readdir(outDir), []);
+
+    const exited = new Promise<NodeJS.Signals | null>((resolve) => {
+      child.once("exit", (_code, signal) => resolve(signal));
+    });
+    process.kill(-child.pid!, "SIGKILL");
+    const sig = await exited;
+    assert.equal(sig, "SIGKILL");
+
+    const outItems = await walkTree(outDir);
+    const symlinksInOut = outItems.filter((item) => item.isSymlink).map((i) => i.rel);
+    const acquireTmpInOut = outItems
+      .filter((item) => item.rel.split("/").some((seg) => seg.startsWith(".acquire-tmp-")))
+      .map((i) => i.rel);
+
+    assert.deepEqual(
+      symlinksInOut,
+      [],
+      `Symlinks left inside --out-dir after SIGKILL: ${JSON.stringify(symlinksInOut)}`,
+    );
+    assert.deepEqual(
+      acquireTmpInOut,
+      [],
+      `.acquire-tmp-* left inside --out-dir after SIGKILL: ${JSON.stringify(acquireTmpInOut)}`,
+    );
+  } finally {
+    if (raceTimer) clearTimeout(raceTimer);
+    try {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        process.kill(-child.pid, "SIGKILL");
+      }
+    } catch {
+      // already exited
+    }
+    if (existsSync(pidFile)) {
+      const rawPid = (await readFile(pidFile, "utf8").catch(() => "")).trim();
+      const browserPid = Number(rawPid);
+      if (Number.isInteger(browserPid) && browserPid > 1) {
+        try {
+          process.kill(-browserPid, "SIGKILL");
+        } catch {
+          try {
+            process.kill(browserPid, "SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+        await waitForPidExit(browserPid);
+      }
+    }
+    for (const res of openResponses) {
+      res.destroy();
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(shortTmpBase, { recursive: true, force: true });
+  }
+});
+
+test("CLI --keep-tmp reports isolated tmpDir in plain-text output and auto headed escalation", async (t) => {
+  const browser = discoverBrowserBinary();
+  if (!browser) {
+    t.skip("No local Chrome/Chromium binary found");
+    return;
+  }
+  const srv = await startFixtureServer();
+  const root = await mkdtemp(path.join(os.tmpdir(), "wra-keeptmp-cli-"));
+  const outDir = path.join(root, "out");
+  const watchDir = path.join(root, "watch");
+  await mkdir(outDir, { recursive: true });
+  await mkdir(watchDir, { recursive: true });
+  const retainedDirs: string[] = [];
+  try {
+    // Plain-text output prints tmpDir= when --keep-tmp is set
+    const textRes = await runAcquire([
+      "fetch",
+      "--url",
+      `${srv.baseUrl}/js-page`,
+      "--kind",
+      "page",
+      "--mode",
+      "headless",
+      "--allow-private-ip",
+      "--out-dir",
+      outDir,
+      "--keep-tmp",
+    ]);
+    assert.equal(textRes.code, 0, textRes.stderr + textRes.stdout);
+    const match = textRes.stdout.match(/tmpDir=(\S+)/u);
+    assert.ok(match?.[1], `expected tmpDir= in text output: ${textRes.stdout}`);
+    const keptTextDir = await realpath(match![1]);
+    retainedDirs.push(keptTextDir);
+    const canonicalOut = await realpath(outDir);
+    assert.ok(!keptTextDir.startsWith(canonicalOut + path.sep));
+    assert.equal(existsSync(keptTextDir), true);
+
+    // JSON output omits tmpDir when --keep-tmp is absent
+    const defaultRes = await runAcquire([
+      "fetch",
+      "--url",
+      `${srv.baseUrl}/js-page`,
+      "--kind",
+      "page",
+      "--mode",
+      "headless",
+      "--allow-private-ip",
+      "--out-dir",
+      outDir,
+      "--json",
+    ]);
+    assert.equal(defaultRes.code, 0, defaultRes.stderr + defaultRes.stdout);
+    assert.equal(JSON.parse(defaultRes.stdout).tmpDir, undefined);
+  } finally {
+    await srv.close();
+    for (const dir of retainedDirs) {
+      await rm(dir, { recursive: true, force: true });
+    }
+    await rm(root, { recursive: true, force: true });
   }
 });

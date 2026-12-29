@@ -120,12 +120,13 @@ test("browser response byte limits apply before fulfillment", async () => {
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcess, spawn } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
   launchHeadlessBrowser,
   resolveCdpWsUrl,
+  resolveIsolatedTempRoot,
   runHeadlessAcquire,
 } from "../lib/cdp.ts";
 import type { FetchOptions } from "../lib/types.ts";
@@ -749,4 +750,179 @@ test("a noncritical missing subresource is fulfilled as 404 without failing the 
   });
   assert.deepEqual(codes, [404]);
   policy.throwIfFailed();
+});
+
+test("headless temporary run dir is created under os.tmpdir() outside --out-dir and cleaned up", async () => {
+  const outDir = await mkdtemp(path.join(os.tmpdir(), "wra-out-isolation-"));
+  const canonicalTmpRoot = await realpath(os.tmpdir());
+  const canonicalOutDir = await realpath(outDir);
+  let outEntriesDuringRun: string[] | null = null;
+  let observedDownloadPath: string | null = null;
+  let observedTmpRunMode: number | null = null;
+  let keptDirToClean: string | null = null;
+
+  class ObservingWebSocket extends FixtureWebSocket {
+    send(raw: string) {
+      const message = JSON.parse(raw);
+      if (message.method === "Browser.setDownloadBehavior") {
+        observedDownloadPath = String(message.params.downloadPath ?? "");
+        const tmpRunDir = path.dirname(observedDownloadPath);
+        Promise.all([readdir(outDir), stat(tmpRunDir)])
+          .then(([entries, st]) => {
+            outEntriesDuringRun = entries;
+            observedTmpRunMode = st.mode & 0o777;
+            super.send(raw);
+          })
+          .catch(() => super.send(raw));
+        return;
+      }
+      super.send(raw);
+    }
+  }
+
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = ObservingWebSocket as unknown as typeof WebSocket;
+  try {
+    const result = await runHeadlessAcquire(
+      fixtureOptions(outDir),
+      "isolation-normal",
+      Date.now(),
+    );
+    assert.equal(result.status, "ok", JSON.stringify(result));
+    assert.equal(result.tmpDir, undefined, "tmpDir must be omitted when keepTmp is false");
+    assert.ok(observedDownloadPath, "Browser.setDownloadBehavior must receive a downloadPath");
+    const tmpRunDir = path.resolve(path.dirname(observedDownloadPath!));
+    assert.equal(
+      path.dirname(tmpRunDir),
+      canonicalTmpRoot,
+      `temp run dir ${tmpRunDir} must live directly under canonical os.tmpdir() (${canonicalTmpRoot})`,
+    );
+    assert.ok(
+      path.basename(tmpRunDir).startsWith("wra-"),
+      `temp run dir basename must use short 'wra-' prefix, got ${path.basename(tmpRunDir)}`,
+    );
+    assert.ok(
+      tmpRunDir !== canonicalOutDir &&
+        !tmpRunDir.startsWith(canonicalOutDir + path.sep),
+      `temp run dir ${tmpRunDir} must not reside inside --out-dir (${canonicalOutDir})`,
+    );
+    assert.deepEqual(
+      outEntriesDuringRun,
+      [],
+      "--out-dir must remain completely free of temporary directories during execution",
+    );
+    if (process.platform !== "win32") {
+      assert.equal(observedTmpRunMode, 0o700, "temp run dir must have 0o700 permissions");
+    }
+    await assert.rejects(
+      stat(tmpRunDir),
+      { code: "ENOENT" },
+      "temp run dir must be removed on normal exit when keepTmp is false",
+    );
+
+    // Verify --keep-tmp preserves the OS temp run dir outside --out-dir and exposes tmpDir
+    observedDownloadPath = null;
+    const kept = await runHeadlessAcquire(
+      { ...fixtureOptions(outDir), keepTmp: true },
+      "isolation-kept",
+      Date.now(),
+    );
+    assert.equal(kept.status, "ok", JSON.stringify(kept));
+    assert.ok(kept.tmpDir, "keepTmp=true must expose tmpDir on AcquireResult");
+    keptDirToClean = await realpath(kept.tmpDir!);
+    assert.equal(path.dirname(keptDirToClean), canonicalTmpRoot);
+    assert.ok(!keptDirToClean.startsWith(canonicalOutDir + path.sep));
+    assert.equal((await stat(keptDirToClean)).isDirectory(), true);
+    assert.deepEqual(await readdir(outDir), []);
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
+    if (keptDirToClean) {
+      await rm(keptDirToClean, { recursive: true, force: true });
+    }
+    await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+test("resolveIsolatedTempRoot rejects equal, nested, and symlink-aliased overlapping temp roots", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "wra-overlap-"));
+  const outDir = path.join(root, "out");
+  const nestedTmp = path.join(outDir, "tmp");
+  const siblingTmp = path.join(root, "tmp");
+  const aliasTmp = path.join(root, "tmp-alias");
+  await mkdir(nestedTmp, { recursive: true });
+  await mkdir(siblingTmp, { recursive: true });
+  await symlink(outDir, aliasTmp);
+  try {
+    // Sibling temp root outside outDir is allowed
+    assert.equal(
+      await resolveIsolatedTempRoot(outDir, siblingTmp),
+      await realpath(siblingTmp),
+    );
+    // outDir inside parent tmp root is allowed
+    assert.equal(
+      await resolveIsolatedTempRoot(outDir, root),
+      await realpath(root),
+    );
+    // Equal, nested, and symlink-aliased temp roots inside outDir are rejected
+    await assert.rejects(
+      resolveIsolatedTempRoot(outDir, outDir),
+      /outside --out-dir/,
+    );
+    await assert.rejects(
+      resolveIsolatedTempRoot(outDir, nestedTmp),
+      /outside --out-dir/,
+    );
+    await assert.rejects(
+      resolveIsolatedTempRoot(outDir, aliasTmp),
+      /outside --out-dir/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("launchHeadlessBrowser isolates browser temp environment variables including MAC_CHROMIUM_TMPDIR", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: () => {
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      return true;
+    },
+  });
+  let spawnedEnv: NodeJS.ProcessEnv | undefined;
+  const spawnFixture = ((_binary: string, _args: string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+    spawnedEnv = opts?.env;
+    return child as unknown as ChildProcess;
+  }) as unknown as typeof spawn;
+
+  const prevMacTmp = process.env.MAC_CHROMIUM_TMPDIR;
+  process.env.MAC_CHROMIUM_TMPDIR = "/unsafe/out-dir";
+  try {
+    await assert.rejects(
+      launchHeadlessBrowser(
+        { executablePath: "/fixture-browser", isHeadlessShell: false },
+        "/safe/tmp/wra-123/profile",
+        10,
+        "http://127.0.0.1:9123",
+        spawnFixture,
+        "/safe/tmp",
+      ),
+      /Timed out/,
+    );
+    assert.equal(spawnedEnv?.TMPDIR, "/safe/tmp");
+    assert.equal(spawnedEnv?.TEMP, "/safe/tmp");
+    assert.equal(spawnedEnv?.TMP, "/safe/tmp");
+    if (process.platform === "darwin") {
+      assert.equal(spawnedEnv?.MAC_CHROMIUM_TMPDIR, "/safe/tmp");
+    } else {
+      assert.equal(spawnedEnv?.MAC_CHROMIUM_TMPDIR, undefined);
+    }
+  } finally {
+    if (prevMacTmp === undefined) delete process.env.MAC_CHROMIUM_TMPDIR;
+    else process.env.MAC_CHROMIUM_TMPDIR = prevMacTmp;
+  }
 });

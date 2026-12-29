@@ -16,7 +16,7 @@ checkPaths:
   - scripts/**
   - _docs/**
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 50468ea400aff80b3dc2ef6d862be207c990b8e0
+lastReviewedCommit: e7d6c9f4f89aabfd82df79268711009eab73d43a
 ---
 
 # Tiangong AI Skills Agent Contract

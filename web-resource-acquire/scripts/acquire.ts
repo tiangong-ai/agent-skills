@@ -172,7 +172,7 @@ async function emitResult(result: AcquireResult, logFile?: string, asJson = fals
   } else {
     const target = result.file?.path ?? result.page?.htmlPath ?? result.snapshotPath ?? "";
     console.log(
-      `[${result.status}] runId=${result.runId} mode=${result.modeUsed ?? result.modeRequested}${target ? ` path=${target}` : ""}${result.reason ? ` reason=${result.reason}` : ""}`,
+      `[${result.status}] runId=${result.runId} mode=${result.modeUsed ?? result.modeRequested}${target ? ` path=${target}` : ""}${result.tmpDir ? ` tmpDir=${result.tmpDir}` : ""}${result.reason ? ` reason=${result.reason}` : ""}`,
     );
   }
   return exitCodeForResult(result);
@@ -487,7 +487,9 @@ async function handleFetch(argv: string[]): Promise<number> {
       priorAttempts: headlessRes.attempts,
       startedAtMs,
     });
-    return await emitFetchResult(headedRes);
+    return await emitFetchResult(
+      headlessRes.tmpDir ? { ...headedRes, tmpDir: headlessRes.tmpDir } : headedRes,
+    );
   }
 
   return await emitFetchResult(headlessRes);

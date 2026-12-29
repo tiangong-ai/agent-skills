@@ -14,7 +14,7 @@ checkPaths:
   - .claude-plugin/**
   - "*/SKILL.md"
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 50468ea400aff80b3dc2ef6d862be207c990b8e0
+lastReviewedCommit: e7d6c9f4f89aabfd82df79268711009eab73d43a
 ---
 
 # Skills Repository Architecture
@@ -226,8 +226,9 @@ exercise these boundaries in the isolated container.
 
 `web-resource-acquire` uses the Node HTTP(S) client for checked connections.
 Each redirect receives a fresh address check and custom headers stay on their
-initial origin. Its Chromium path uses an isolated context, a network barrier
-and policy-checked GETs. Captured URL metadata omits credentials and queries.
+initial origin. Its Chromium path uses an isolated context, an OS-temp profile
+and download staging directory outside `--out-dir`, a network barrier and
+policy-checked GETs. Captured URL metadata omits credentials and queries.
 Authenticated downloads use a manual browser handoff. The content-type checks
 cover document containers and the file writer coordinates artifact names with
 their manifests. The `web-resource-acquire` CI job exercises public-format and

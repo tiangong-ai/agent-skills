@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -352,12 +352,49 @@ class CdpClient {
   }
 }
 
+export async function resolveIsolatedTempRoot(
+  safeOutDir: string,
+  candidateTmpDir: string = os.tmpdir(),
+): Promise<string> {
+  const canonicalOutDir = await realpath(safeOutDir);
+  const canonicalTmpDir = await realpath(candidateTmpDir);
+  const rel = path.relative(canonicalOutDir, canonicalTmpDir);
+  const overlapsOutDir =
+    rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  if (overlapsOutDir) {
+    throw new BrowserPolicyError(
+      "TEMP_DIR_OVERLAPS_OUT_DIR",
+      "Refusing to stage temporary browser files inside --out-dir; configure TMPDIR outside --out-dir.",
+    );
+  }
+  return canonicalTmpDir;
+}
+
+async function resolveBrowserSocketTmpRoot(
+  isolatedTmpRoot: string,
+  safeOutDir: string,
+): Promise<string> {
+  if (
+    process.platform !== "win32" &&
+    Buffer.byteLength(isolatedTmpRoot) > 64 &&
+    existsSync("/tmp")
+  ) {
+    try {
+      return await resolveIsolatedTempRoot(safeOutDir, "/tmp");
+    } catch {
+      // Fall back to the already-validated isolated temp root if /tmp overlaps outDir.
+    }
+  }
+  return isolatedTmpRoot;
+}
+
 export async function launchHeadlessBrowser(
   browser: DiscoveredBrowser,
   profileDir: string,
   timeoutMs: number,
   proxyUrl: string,
   spawnBrowser: typeof spawn = spawn,
+  browserTmpRoot?: string,
 ): Promise<{ child: ChildProcess; wsUrl: string }> {
   const args = [
     ...(browser.isHeadlessShell ? [] : ["--headless=new"]),
@@ -386,10 +423,24 @@ export async function launchHeadlessBrowser(
   }
   args.push("about:blank");
 
+  const effectiveTmpRoot = browserTmpRoot ?? path.dirname(profileDir);
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    TMPDIR: effectiveTmpRoot,
+    TEMP: effectiveTmpRoot,
+    TMP: effectiveTmpRoot,
+  };
+  if (process.platform === "darwin") {
+    childEnv.MAC_CHROMIUM_TMPDIR = effectiveTmpRoot;
+  } else {
+    delete childEnv.MAC_CHROMIUM_TMPDIR;
+  }
+
   const child = spawnBrowser(browser.executablePath, args, {
     stdio: ["ignore", "pipe", "pipe"],
     shell: false,
     detached: process.platform !== "win32",
+    env: childEnv,
   });
   child.stdout?.resume();
 
@@ -890,14 +941,38 @@ export async function runHeadlessAcquire(
   }
 
   const safeOutDir = await ensureSafeOutDir(options.outDir);
-  const tmpRunDir = path.join(safeOutDir, `.acquire-tmp-${runId}`);
-  const profileDir = path.join(tmpRunDir, "profile");
-  const downloadPath = path.join(tmpRunDir, "downloads");
-
-  if (!isRemoteCdp) {
-    await mkdir(profileDir, { recursive: true, mode: 0o700 });
+  let isolatedTmpRoot: string;
+  try {
+    isolatedTmpRoot = await resolveIsolatedTempRoot(safeOutDir);
+  } catch (err) {
+    if (err instanceof BrowserPolicyError) {
+      return {
+        status: "error",
+        runId,
+        requestedUrl: evidenceUrl(options.url),
+        modeRequested: options.mode,
+        modeUsed: "headless",
+        errorCode: err.code,
+        reason: err.message,
+        attempts: [
+          ...priorAttempts,
+          {
+            mode: "headless",
+            outcome: "error",
+            durationMs: Date.now() - attemptStart,
+            errorCode: err.code,
+            reason: err.message,
+          },
+        ],
+        timingsMs: { total: Date.now() - startedAtMs },
+      };
+    }
+    throw err;
   }
-  await mkdir(downloadPath, { recursive: true, mode: 0o700 });
+
+  let tmpRunDir: string | null = null;
+  const withTmp = (result: AcquireResult): AcquireResult =>
+    options.keepTmp && tmpRunDir ? { ...result, tmpDir: tmpRunDir } : result;
 
   let child: ChildProcess | null = null;
   let client: CdpClient | null = null;
@@ -924,28 +999,43 @@ export async function runHeadlessAcquire(
     requestPolicy?.throwIfFailed();
   };
 
-  const httpFailure = (status: number): AcquireResult => ({
-    status: "error",
-    runId,
-    requestedUrl: evidenceUrl(options.url),
-    modeRequested: options.mode,
-    modeUsed: "headless",
-    errorCode: `HTTP_${status}`,
-    reason: `The final browser document returned HTTP ${status}.`,
-    attempts: [
-      ...priorAttempts,
-      {
-        mode: "headless",
-        outcome: "error",
-        durationMs: Date.now() - attemptStart,
-        httpStatus: status,
-        errorCode: `HTTP_${status}`,
-      },
-    ],
-    timingsMs: { total: Date.now() - startedAtMs },
-  });
+  const httpFailure = (status: number): AcquireResult =>
+    withTmp({
+      status: "error",
+      runId,
+      requestedUrl: evidenceUrl(options.url),
+      modeRequested: options.mode,
+      modeUsed: "headless",
+      errorCode: `HTTP_${status}`,
+      reason: `The final browser document returned HTTP ${status}.`,
+      attempts: [
+        ...priorAttempts,
+        {
+          mode: "headless",
+          outcome: "error",
+          durationMs: Date.now() - attemptStart,
+          httpStatus: status,
+          errorCode: `HTTP_${status}`,
+        },
+      ],
+      timingsMs: { total: Date.now() - startedAtMs },
+    });
 
   try {
+    tmpRunDir = await mkdtemp(path.join(isolatedTmpRoot, "wra-"));
+    if (process.platform !== "win32") {
+      await chmod(tmpRunDir, 0o700);
+    }
+    const profileDir = path.join(tmpRunDir, "profile");
+    const downloadPath = path.join(tmpRunDir, "downloads");
+    if (!isRemoteCdp) {
+      await mkdir(profileDir, { recursive: true, mode: 0o700 });
+    }
+    await mkdir(downloadPath, { recursive: true, mode: 0o700 });
+    const browserSocketTmpRoot = await resolveBrowserSocketTmpRoot(
+      isolatedTmpRoot,
+      safeOutDir,
+    );
     const timeoutMs = options.timeoutSec * 1000;
     barrier = await createBrowserNetworkBarrier(() => {});
     const wsUrl = isRemoteCdp
@@ -956,6 +1046,8 @@ export async function runHeadlessAcquire(
             profileDir,
             Math.min(timeoutMs, 20000),
             barrier!.proxyUrl,
+            spawn,
+            browserSocketTmpRoot,
           );
           child = launched.child;
           return launched.wsUrl;
@@ -1318,7 +1410,7 @@ export async function runHeadlessAcquire(
           errorCode: inspection.errorCode ?? "INVALID_DOWNLOAD",
           reason: inspection.reason,
         };
-        return {
+        return withTmp({
           status: "escalation_required",
           runId,
           requestedUrl: evidenceUrl(options.url),
@@ -1329,7 +1421,7 @@ export async function runHeadlessAcquire(
           reason: inspection.reason,
           attempts: [...priorAttempts, attempt],
           timingsMs: { total: Date.now() - startedAtMs },
-        };
+        });
       }
 
       const committed = await commitFileWithManifest({
@@ -1359,7 +1451,7 @@ export async function runHeadlessAcquire(
       const networkResources = options.captureNetwork
         ? Array.from(networkMap.values())
         : undefined;
-      return {
+      return withTmp({
         status: "ok",
         runId,
         requestedUrl: evidenceUrl(options.url),
@@ -1386,7 +1478,7 @@ export async function runHeadlessAcquire(
           },
         ],
         timingsMs: { total: Date.now() - startedAtMs },
-      };
+      });
     }
 
     // No download triggered; inspect rendered DOM (with hydration wait if blank)
@@ -1406,7 +1498,7 @@ export async function runHeadlessAcquire(
         });
       } catch (err) {
         if (err instanceof SsrfBlockedError) {
-          return {
+          return withTmp({
             status: "error",
             runId,
             requestedUrl: evidenceUrl(options.url),
@@ -1427,7 +1519,7 @@ export async function runHeadlessAcquire(
               },
             ],
             timingsMs: { total: Date.now() - startedAtMs },
-          };
+          });
         }
         throw err;
       }
@@ -1512,7 +1604,7 @@ export async function runHeadlessAcquire(
         errorCode: "CHALLENGE_OR_LOGIN_REQUIRED",
         reason: challenge.reasons.join("; "),
       };
-      return {
+      return withTmp({
         status: "escalation_required",
         runId,
         requestedUrl: evidenceUrl(options.url),
@@ -1526,7 +1618,7 @@ export async function runHeadlessAcquire(
         ...(networkResources ? { networkResources } : {}),
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
-      };
+      });
     }
 
     if (soft404.detected) {
@@ -1540,7 +1632,7 @@ export async function runHeadlessAcquire(
         errorCode,
         reason,
       };
-      return {
+      return withTmp({
         status: "error",
         runId,
         requestedUrl: evidenceUrl(options.url),
@@ -1552,7 +1644,7 @@ export async function runHeadlessAcquire(
         discoveredLinks: parsedLinks.slice(0, 20),
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
-      };
+      });
     }
 
     if (mainStatus !== undefined && (mainStatus < 200 || mainStatus >= 300))
@@ -1573,7 +1665,7 @@ export async function runHeadlessAcquire(
         errorCode: "EMPTY_RENDERED_PAGE",
         reason,
       };
-      return {
+      return withTmp({
         status: "escalation_required",
         runId,
         requestedUrl: evidenceUrl(options.url),
@@ -1584,7 +1676,7 @@ export async function runHeadlessAcquire(
         reason,
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
-      };
+      });
     }
 
     if (options.kind === "file") {
@@ -1596,7 +1688,7 @@ export async function runHeadlessAcquire(
         errorCode: "NO_FILE_DOWNLOAD_TRIGGERED",
         reason: "Rendered page loaded without triggering a file download.",
       };
-      return {
+      return withTmp({
         status: "escalation_required",
         runId,
         requestedUrl: evidenceUrl(options.url),
@@ -1610,7 +1702,7 @@ export async function runHeadlessAcquire(
         ...(networkResources ? { networkResources } : {}),
         attempts: [...priorAttempts, attempt],
         timingsMs: { total: Date.now() - startedAtMs },
-      };
+      });
     }
 
     const baseName = deriveFilenameFromResponse(
@@ -1672,7 +1764,7 @@ export async function runHeadlessAcquire(
       networkLinksPath = committed.networkLinksPath;
     }
 
-    return {
+    return withTmp({
       status: "ok",
       runId,
       requestedUrl: evidenceUrl(options.url),
@@ -1705,7 +1797,7 @@ export async function runHeadlessAcquire(
         },
       ],
       timingsMs: { total: Date.now() - startedAtMs },
-    };
+    });
   } catch (err) {
     const blocked = err instanceof SsrfBlockedError;
     const errorCode = blocked
@@ -1726,7 +1818,7 @@ export async function runHeadlessAcquire(
       errorCode,
       reason: message,
     };
-    return {
+    return withTmp({
       status: outcome,
       runId,
       requestedUrl: evidenceUrl(options.url),
@@ -1736,7 +1828,7 @@ export async function runHeadlessAcquire(
       reason: `Headless Chromium acquisition failed (${message}).`,
       attempts: [...priorAttempts, attempt],
       timingsMs: { total: Date.now() - startedAtMs },
-    };
+    });
   } finally {
     clearTimeout(deadlineTimer);
     deadlineController.abort();
@@ -1757,7 +1849,7 @@ export async function runHeadlessAcquire(
       await terminateProcess(child);
     }
     await barrier?.close().catch(() => undefined);
-    if (!options.keepTmp) {
+    if (tmpRunDir && !options.keepTmp) {
       await rm(tmpRunDir, { recursive: true, force: true }).catch(
         () => undefined,
       );
