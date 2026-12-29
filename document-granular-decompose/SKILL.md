@@ -1,65 +1,74 @@
 ---
 name: document-granular-decompose
-description: Upload local documents to TianGong AI Unstructure `/mineru_with_images` API for fine-grained parsing and return only plain fulltext content. Use when a task needs document fulltext extraction with `return_txt=true`, strict file-type allowlist validation, API base URL/auth token from environment variables, and optional provider/model overrides.
+description: Submit local documents to the asynchronous TianGong AI Unstructured task API (`/mineru_with_images/task` or `/mineru/task`), poll task status, download results, and return plain fulltext content only. Use when a task needs document fulltext extraction with `return_txt=true`, strict file-type allowlist validation, `Idempotency-Key` recovery, and API base URL/Bearer token configuration via environment variables.
 ---
 
 # Document Granular Decompose
 
 ## Core Goal
-- Parse a local document through `POST /mineru_with_images`.
-- Always force `return_txt=true`.
-- Read environment variables for endpoint, request identity, and model routing:
-  - `UNSTRUCTURED_API_BASE_URL` (example: `https://your-unstructured-host:7770`)
-  - `UNSTRUCTURED_AUTH_TOKEN`
-  - `UNSTRUCTURED_PROVIDER` (optional)
-  - `UNSTRUCTURED_MODEL` (optional)
-- Return only plain fulltext (prefer API `txt`; fallback to joined `result[].text`).
+- Submit a local document to the asynchronous TianGong Unstructured API (`POST /mineru_with_images/task` by default, or `POST /mineru/task` with `--mode parse`).
+- Always pass `chunk_type=false&return_txt=true` as URL query parameters (never as multipart form fields).
+- Poll `GET /tasks/{task_id}/status` until `SUCCESS`, download `GET /tasks/{task_id}/result`, and output plain fulltext only (prefer `txt`; fallback to joined `result[].text`).
+- Read endpoint, credentials, and optional task settings from environment variables:
+  - `UNSTRUCTURED_API_BASE_URL` (required, example: `https://your-unstructured-host:7770`)
+  - `UNSTRUCTURED_AUTH_TOKEN` (required, async gateway Bearer API key)
+  - `UNSTRUCTURED_TIER` (optional: `flash|basic|standard|advanced`, default `advanced`)
+  - `UNSTRUCTURED_PRIORITY` (optional: `normal|urgent`, default `normal`)
 
 ## Triggering Conditions
-- Need robust document fulltext extraction for PDF/Office/image files.
-- Need image-aware MinerU parsing but only textual output for downstream chunking/search/summarization.
-- Need to standardize provider/model/token input via environment variables instead of ad-hoc command parameters.
+- Need robust document fulltext extraction for PDF, Office, or image files through TianGong Unstructured.
+- Need image-aware (`--mode images`, default) or pure-parse (`--mode parse`) MinerU processing returning plain fulltext for downstream chunking, search, or summarization.
+- Need idempotent submission and resumable polling (`--task-id`) for longer documents.
 
 ## Workflow
-1. Prepare environment variables.
+1. Prepare environment variables (see `references/env.md` and `assets/config.example.env`).
 
 ```bash
-export UNSTRUCTURED_AUTH_TOKEN="your-fastapi-bearer-token"
 export UNSTRUCTURED_API_BASE_URL="https://your-unstructured-host:7770"
-# Optional routing overrides. Omit them to let the server choose its defaults.
-export UNSTRUCTURED_PROVIDER="vllm"
-export UNSTRUCTURED_MODEL="Qwen/Qwen3.5-122B-A10B-FP8"
+export UNSTRUCTURED_AUTH_TOKEN="your-gateway-bearer-api-key"
+# Optional task settings (defaults: advanced, normal)
+# export UNSTRUCTURED_TIER="advanced"
+# export UNSTRUCTURED_PRIORITY="normal"
 ```
 
-2. Run extraction and print fulltext to stdout.
+2. Optionally verify authentication and gateway readiness without uploading a file.
+
+```bash
+python3 scripts/mineru_fulltext_extract.py --check-ready
+```
+
+3. Run extraction and print plain fulltext to stdout (recovery metadata `Idempotency-Key` and `Task ID` are logged to stderr).
 
 ```bash
 python3 scripts/mineru_fulltext_extract.py \
   --file "/absolute/path/to/document.pdf"
 ```
 
-3. Save fulltext to a local file when needed.
+4. Optional modes, file output, and task resumption:
 
 ```bash
+# Pure parse mode without image vision enhancement, saved to a file
 python3 scripts/mineru_fulltext_extract.py \
   --file "/absolute/path/to/document.pdf" \
+  --mode parse \
+  --output "/absolute/path/to/fulltext.txt"
+
+# Resume polling/downloading an already submitted task without re-uploading
+python3 scripts/mineru_fulltext_extract.py \
+  --task-id "<task_id>" \
   --output "/absolute/path/to/fulltext.txt"
 ```
 
 ## Request Contract
-- Endpoint resolution:
-  - `--api-url` if provided
-  - else `UNSTRUCTURED_API_BASE_URL + /mineru_with_images`
-  - else fail fast with missing environment variable error
-- Method: `POST` multipart form.
-- Query params:
-  - Force `return_txt=true` (always set by script).
-- Form fields sent:
-  - `file` (required)
-  - `provider` (optional, from `UNSTRUCTURED_PROVIDER` when set)
-  - `model` (optional, from `UNSTRUCTURED_MODEL` when set)
-- Header sent:
-  - `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`
+- Health/auth check: `GET ${UNSTRUCTURED_API_BASE_URL}/ready` with `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`.
+- Task submission:
+  - Default (`--mode images`): `POST ${UNSTRUCTURED_API_BASE_URL}/mineru_with_images/task?chunk_type=false&return_txt=true`
+  - Pure parse (`--mode parse`): `POST ${UNSTRUCTURED_API_BASE_URL}/mineru/task?chunk_type=false&return_txt=true`
+  - Headers: `Authorization: Bearer $UNSTRUCTURED_AUTH_TOKEN`, `Idempotency-Key: <uuid4 or --idempotency-key>`
+  - Multipart form fields: `file` (required), `tier` (default `advanced`), `priority` (default `normal`).
+- Status polling: `GET ${UNSTRUCTURED_API_BASE_URL}/tasks/{task_id}/status` with bounded backoff within `--timeout`. Continue on `PENDING`/`STARTED`; fail on terminal non-`SUCCESS` states.
+- Result download: `GET ${UNSTRUCTURED_API_BASE_URL}/tasks/{task_id}/result` after `SUCCESS`.
+- See `references/request-response.md` for payload schemas and error semantics.
 
 ## Supported File Types (Strict)
 - Supported file types:
@@ -69,20 +78,20 @@ python3 scripts/mineru_fulltext_extract.py \
 - Any other extension is rejected before sending API requests.
 
 ## Output Rules
-- Success output must be plain text fulltext only.
-- Normalize the confirmed upstream Markdown underscore escape (`\_` to `_`)
-  in both supported response paths; preserve other backslashes and escapes.
+- Extraction (`--file`) and resumption (`--task-id`) print only plain fulltext to stdout (or the resolved `--output` file path when `--output` is passed).
+- Standalone `--check-ready` prints the readiness JSON response to stdout (`{"status": "ready", ...}`).
+- `Idempotency-Key` and `Task ID` are written to stderr for recovery; authentication tokens are validated and redacted so they are never printed to stdout or stderr.
+- Normalize the confirmed upstream Markdown underscore escape (`\_` to `_`) in both supported response paths; preserve other backslashes and escapes.
 - Fulltext source priority:
   1. `response.txt`
   2. join non-empty `response.result[].text` by blank lines
-- Do not output chunk metadata/json unless the user explicitly requests debugging.
 
 ## Error Handling
-- Missing required env vars (`UNSTRUCTURED_API_BASE_URL`, `UNSTRUCTURED_AUTH_TOKEN`): fail fast with actionable message.
-- Missing `UNSTRUCTURED_PROVIDER` or `UNSTRUCTURED_MODEL`: omit the form field and let the service choose its default.
-- HTTP 401/403: report token/auth issue.
-- HTTP 4xx/5xx: print status and API error body if available.
-- Missing text in response: fail with explicit schema mismatch error.
+- Missing or malformed required env vars (`UNSTRUCTURED_API_BASE_URL`, `UNSTRUCTURED_AUTH_TOKEN`), invalid arguments, or unsupported file extensions: fail fast with exit code `2`.
+- HTTP `401`/`403`: report authentication (invalid/expired/legacy gateway API key) or mode/priority permission error with token redaction.
+- HTTP `404`, `409`, `410`, `422`, `429`, `503`: report actionable status and API error details; on `503` uncertain publication with a retained `task_id`, print the `--task-id` recovery command.
+- `--timeout` expiry: exit `1` with phase-specific recovery guidance (`--idempotency-key` on submission timeout, `--task-id` plus last observed state on polling/download timeout, or `/ready` timeout).
+- Terminal task failure (`FAILURE` / `REVOKED` / `EXPIRED`): exit `1` with the task ID, terminal state, and server error details (polling a terminal task does not restart processing).
 
 ## References
 - `references/env.md`

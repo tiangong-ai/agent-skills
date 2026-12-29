@@ -1,23 +1,51 @@
 #!/usr/bin/env python3
-"""Extract fulltext from TianGong MinerU with images API."""
+"""Extract plain fulltext from the asynchronous TianGong Unstructured API."""
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import math
 import os
+import re
+import socket
 import ssl
 import sys
+import time
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib import parse, request
 from urllib.error import HTTPError, URLError
 
-DEFAULT_API_PATH = "/mineru_with_images"
+MODE_PATHS: dict[str, str] = {
+    "images": "/mineru_with_images/task",
+    "parse": "/mineru/task",
+}
+PATH_TO_MODE: dict[str, str] = {path: mode for mode, path in MODE_PATHS.items()}
+LEGACY_SYNC_PATHS = frozenset({"/mineru_with_images", "/mineru"})
+DEFAULT_MODE = "images"
+VALID_TIERS = ("flash", "basic", "standard", "advanced")
+DEFAULT_TIER = "advanced"
+VALID_PRIORITIES = ("normal", "urgent")
+DEFAULT_PRIORITY = "normal"
+
 ENV_AUTH_TOKEN = "UNSTRUCTURED_AUTH_TOKEN"
-ENV_PROVIDER = "UNSTRUCTURED_PROVIDER"
-ENV_MODEL = "UNSTRUCTURED_MODEL"
 ENV_API_BASE_URL = "UNSTRUCTURED_API_BASE_URL"
+ENV_TIER = "UNSTRUCTURED_TIER"
+ENV_PRIORITY = "UNSTRUCTURED_PRIORITY"
+
+ACTIVE_TASK_STATES = frozenset({"PENDING", "STARTED"})
+STATUS_HTTP_TIMEOUT_CAP = 20.0
+TRANSFER_HTTP_TIMEOUT_CAP = 600.0
+DEFAULT_POLL_INTERVAL = 2.0
+MAX_POLL_INTERVAL = 5.0
+POLL_BACKOFF_FACTOR = 1.5
+READ_CHUNK_BYTES = 65536
+MAX_ERROR_DETAIL_CHARS = 500
+TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
+
 SUPPORTED_FILE_TYPES = (
     ".bmp",
     ".doc",
@@ -74,17 +102,88 @@ SUPPORTED_FILE_TYPES_TEXT = ", ".join(SUPPORTED_FILE_TYPES)
 OFFICE_FILE_TYPES_TEXT = ", ".join(OFFICE_FILE_TYPES)
 
 
-def parse_args() -> argparse.Namespace:
+class _NoRedirectHandler(request.HTTPRedirectHandler):
+    def _reject_redirect(
+        self,
+        req: request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+    ) -> Any:
+        raise HTTPError(req.full_url, code, f"Unexpected HTTP {code} redirect", headers, fp)
+
+    http_error_301 = _reject_redirect
+    http_error_302 = _reject_redirect
+    http_error_303 = _reject_redirect
+    http_error_307 = _reject_redirect
+    http_error_308 = _reject_redirect
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Upload a file to /mineru_with_images and print fulltext only."
+        description=(
+            "Submit a local file to the asynchronous TianGong Unstructured API "
+            "(/mineru_with_images/task or /mineru/task), poll task status, and "
+            "output plain fulltext only."
+        )
     )
-    parser.add_argument("--file", required=True, help="Local file path to parse.")
+    parser.add_argument(
+        "--file",
+        default="",
+        help="Local file path to upload and parse (mutually exclusive with --task-id).",
+    )
+    parser.add_argument(
+        "--task-id",
+        default=None,
+        help="Resume polling and downloading an existing task ID without re-uploading.",
+    )
+    parser.add_argument(
+        "--check-ready",
+        action="store_true",
+        help="Check GET /ready with Bearer authentication (standalone or as preflight).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=tuple(MODE_PATHS.keys()),
+        default=None,
+        help="Task mode: 'images' (/mineru_with_images/task, default) or 'parse' (/mineru/task).",
+    )
+    parser.add_argument(
+        "--tier",
+        default="",
+        help=(
+            f"Parsing tier ({'|'.join(VALID_TIERS)}). "
+            f"Defaults to {ENV_TIER} or '{DEFAULT_TIER}'."
+        ),
+    )
+    parser.add_argument(
+        "--priority",
+        default="",
+        help=(
+            f"Queue priority ({'|'.join(VALID_PRIORITIES)}). "
+            f"Defaults to {ENV_PRIORITY} or '{DEFAULT_PRIORITY}'."
+        ),
+    )
+    parser.add_argument(
+        "--idempotency-key",
+        default=None,
+        help=(
+            "Optional Idempotency-Key header (1..200 printable ASCII characters, no spaces). "
+            "Defaults to a generated UUID4."
+        ),
+    )
+    parser.add_argument(
+        "--api-base-url",
+        default="",
+        help=f"Optional API base URL override. Defaults to {ENV_API_BASE_URL}.",
+    )
     parser.add_argument(
         "--api-url",
         default="",
         help=(
-            "Optional full endpoint URL override. "
-            "If omitted, require UNSTRUCTURED_API_BASE_URL and append /mineru_with_images."
+            "Optional compatibility URL override (base URL or full async task endpoint "
+            "/mineru_with_images/task or /mineru/task)."
         ),
     )
     parser.add_argument(
@@ -92,25 +191,53 @@ def parse_args() -> argparse.Namespace:
         default="",
         help="Optional output path to save fulltext. Defaults to stdout.",
     )
-    parser.add_argument("--timeout", type=int, default=600, help="Request timeout in seconds.")
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=600,
+        help="Overall task timeout budget in seconds (default: 600).",
+    )
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=DEFAULT_POLL_INTERVAL,
+        help=(
+            f"Initial status polling interval in seconds (default: {DEFAULT_POLL_INTERVAL}, "
+            f"bounded by {MAX_POLL_INTERVAL}s backoff ceiling)."
+        ),
+    )
     parser.add_argument(
         "--insecure",
         action="store_true",
         help="Disable TLS certificate verification (debug use only).",
     )
-    return parser.parse_args()
-
-
-def env_required(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise ValueError(f"Missing required environment variable: {name}")
-    return value
+    return parser.parse_args(argv)
 
 
 def env_optional(name: str) -> str | None:
     value = os.environ.get(name, "").strip()
     return value or None
+
+
+def load_auth_token() -> str:
+    token = os.environ.get(ENV_AUTH_TOKEN, "")
+    if not token:
+        raise ValueError(f"Missing required environment variable: {ENV_AUTH_TOKEN}")
+    if any(ord(c) < 33 or ord(c) > 126 for c in token):
+        raise ValueError(
+            f"Invalid environment variable {ENV_AUTH_TOKEN}: "
+            "must contain printable ASCII characters without spaces or control characters."
+        )
+    return token
+
+
+def sanitize_diagnostic(text: str, secret: str | None = None) -> str:
+    cleaned = text
+    if secret:
+        cleaned = re.sub(re.escape(secret), "[REDACTED]", cleaned, flags=re.IGNORECASE)
+    if len(cleaned) > MAX_ERROR_DETAIL_CHARS:
+        cleaned = cleaned[:MAX_ERROR_DETAIL_CHARS] + "...(truncated)"
+    return cleaned
 
 
 def validate_file_type(file_path: Path) -> None:
@@ -127,28 +254,141 @@ def validate_file_type(file_path: Path) -> None:
         )
 
 
-def resolve_api_url(api_url_arg: str) -> str:
-    explicit = api_url_arg.strip()
-    if explicit:
-        return explicit
+def resolve_choice(
+    cli_value: str,
+    env_name: str,
+    default: str,
+    valid_choices: tuple[str, ...],
+    label: str,
+) -> str:
+    raw = cli_value.strip() or (env_optional(env_name) or default)
+    normalized = raw.lower()
+    if normalized not in valid_choices:
+        allowed = ", ".join(valid_choices)
+        raise ValueError(f"Invalid {label} '{raw}'. Allowed values: {allowed}.")
+    return normalized
 
-    base_url = os.environ.get(ENV_API_BASE_URL, "").strip()
-    if not base_url:
+
+def validate_idempotency_key(raw_key: str | None) -> str:
+    if raw_key is None:
+        return str(uuid.uuid4())
+    if (
+        not raw_key
+        or len(raw_key) > 200
+        or not raw_key.isascii()
+        or any(ord(c) < 33 or ord(c) > 126 for c in raw_key)
+    ):
+        raise ValueError(
+            "Invalid --idempotency-key: must be 1..200 printable ASCII characters with no spaces."
+        )
+    return raw_key
+
+
+def validate_task_id(raw_task_id: str) -> str:
+    task_id = raw_task_id.strip()
+    if not task_id or ".." in task_id or not TASK_ID_PATTERN.fullmatch(task_id):
+        raise ValueError(
+            "Invalid --task-id: must be 1..200 characters matching [A-Za-z0-9][A-Za-z0-9._-]* "
+            "without '..'."
+        )
+    return task_id
+
+
+def resolve_endpoint(
+    api_base_url_arg: str,
+    api_url_arg: str,
+    mode_arg: str | None,
+) -> tuple[str, str]:
+    base_arg = api_base_url_arg.strip()
+    url_arg = api_url_arg.strip()
+    if base_arg and url_arg:
+        raise ValueError("Provide either --api-base-url or --api-url, not both.")
+
+    raw_url = base_arg or url_arg or os.environ.get(ENV_API_BASE_URL, "").strip()
+    if not raw_url:
         raise ValueError(
             f"Missing required environment variable: {ENV_API_BASE_URL} "
             "(for example: https://your-unstructured-host:7770)"
         )
-    return base_url.rstrip("/") + DEFAULT_API_PATH
+
+    parsed = parse.urlsplit(raw_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            "Invalid API URL: expected an http:// or https:// URL with a host."
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            f"API URL must not embed credentials; pass bearer auth via {ENV_AUTH_TOKEN}."
+        )
+    try:
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid API URL port: {exc}") from exc
+    if not hostname:
+        raise ValueError("Invalid API URL: missing hostname.")
+    if parsed.fragment:
+        raise ValueError("API URL must not include a URL fragment.")
+    if parsed.query:
+        raise ValueError(
+            "API URL must not include query parameters; query flags are managed by this script."
+        )
+
+    clean_path = parsed.path.rstrip("/")
+    for legacy_path in LEGACY_SYNC_PATHS:
+        if clean_path == legacy_path or clean_path.endswith(legacy_path):
+            raise ValueError(
+                f"Legacy synchronous endpoint '{legacy_path}' is no longer supported. "
+                "Provide the API base URL (or /mineru_with_images/task or /mineru/task)."
+            )
+
+    effective_mode = mode_arg or DEFAULT_MODE
+    submit_path = MODE_PATHS[effective_mode]
+    base_path = clean_path
+    for known_mode, known_path in MODE_PATHS.items():
+        if clean_path == known_path or clean_path.endswith(known_path):
+            if url_arg and not base_arg:
+                if mode_arg is not None and mode_arg != known_mode:
+                    raise ValueError(
+                        f"Conflicting --mode '{mode_arg}' and --api-url endpoint '{known_path}' "
+                        f"(which corresponds to --mode '{known_mode}')."
+                    )
+                submit_path = known_path
+                base_path = clean_path[: -len(known_path)]
+                break
+            raise ValueError(
+                f"Pass the service base URL (without '{known_path}') to "
+                f"{ENV_API_BASE_URL}/--api-base-url and select the route with --mode {known_mode}."
+            )
+
+    base_url = parse.urlunsplit((parsed.scheme, parsed.netloc, base_path.rstrip("/"), "", ""))
+    return base_url, submit_path
 
 
-def with_return_txt_true(api_url: str) -> str:
-    parsed = parse.urlsplit(api_url)
-    query = parse.parse_qsl(parsed.query, keep_blank_values=True)
-    query = [(k, v) for k, v in query if k != "return_txt"]
-    query.append(("return_txt", "true"))
-    return parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, parse.urlencode(query), parsed.fragment)
+def build_submit_url(base_url: str, submit_path: str) -> str:
+    query = parse.urlencode([("chunk_type", "false"), ("return_txt", "true")])
+    return f"{base_url.rstrip('/')}{submit_path}?{query}"
+
+
+def build_task_url(base_url: str, task_id: str, suffix: str) -> str:
+    encoded_id = parse.quote(task_id, safe="")
+    return f"{base_url.rstrip('/')}/tasks/{encoded_id}/{suffix}"
+
+
+def _sanitize_header_filename(filename: str) -> str:
+    path_obj = Path(filename)
+    ext = path_obj.suffix
+    stem = path_obj.stem or "document"
+    safe_stem = "".join(
+        ch if (32 <= ord(ch) <= 126 and ch not in {'"', "\\", "/"}) else "_"
+        for ch in stem
+    ).strip("._ ")
+    if not safe_stem:
+        safe_stem = "document"
+    safe_ext = "".join(
+        ch for ch in ext if 33 <= ord(ch) <= 126 and ch not in {'"', "\\", "/"}
     )
+    return f"{safe_stem}{safe_ext}"
 
 
 def build_multipart_body(
@@ -164,12 +404,16 @@ def build_multipart_body(
             f'Content-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode("utf-8")
         )
 
-    file_bytes = file_path.read_bytes()
+    try:
+        file_bytes = file_path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f"Failed to read input file '{file_path}': {exc}") from exc
+    safe_filename = _sanitize_header_filename(file_path.name)
     body.extend(b"--" + boundary_bytes + b"\r\n")
     body.extend(
         (
             f'Content-Disposition: form-data; name="{file_field}"; '
-            f'filename="{file_path.name}"\r\n'
+            f'filename="{safe_filename}"\r\n'
         ).encode("utf-8")
     )
     body.extend(b"Content-Type: application/octet-stream\r\n\r\n")
@@ -180,21 +424,90 @@ def build_multipart_body(
     return bytes(body), boundary
 
 
-def parse_api_error(error: HTTPError) -> str:
+def _format_detail(detail: Any, secret: str | None = None) -> str:
+    raw = detail.strip() if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
+    return sanitize_diagnostic(raw, secret)
+
+
+def _set_response_socket_timeout(response: Any, remaining: float) -> None:
     try:
-        payload = error.read().decode("utf-8", errors="replace")
+        fp = getattr(response, "fp", None)
+        raw = getattr(fp, "raw", None)
+        sock = getattr(raw, "_sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            sock.settimeout(max(0.001, remaining))
+    except Exception:
+        return
+
+
+def parse_api_error(
+    error: HTTPError,
+    *,
+    secret: str | None = None,
+    deadline: float | None = None,
+    timeout_message: str | None = None,
+) -> str:
+    payload = ""
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(timeout_message or "Request timed out.")
+        _set_response_socket_timeout(error, remaining)
+    try:
+        payload = error.read(8192).decode("utf-8", errors="replace").strip()
+    except (TimeoutError, socket.timeout) as exc:
+        if timeout_message:
+            raise RuntimeError(timeout_message) from exc
+        payload = ""
     except Exception:
         payload = ""
-    if not payload:
-        return f"HTTP {error.code}: {error.reason}"
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError:
-        return f"HTTP {error.code}: {payload}"
-    detail = data.get("detail")
-    if detail:
-        return f"HTTP {error.code}: {detail}"
-    return f"HTTP {error.code}: {payload}"
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        raise RuntimeError(timeout_message or "Request timed out.")
+
+    detail_obj: Any = None
+    detail_text = ""
+    if payload:
+        try:
+            data = json.loads(payload)
+            if isinstance(data, dict) and "detail" in data and data["detail"] is not None:
+                detail_obj = data["detail"]
+                detail_text = _format_detail(detail_obj, secret)
+            else:
+                detail_text = sanitize_diagnostic(payload, secret)
+        except json.JSONDecodeError:
+            detail_text = sanitize_diagnostic(payload, secret)
+
+    reason = detail_text or sanitize_diagnostic(str(error.reason), secret)
+    hints = {
+        401: (
+            f"authentication failed; check {ENV_AUTH_TOKEN} "
+            "(key may be invalid, expired, or from the removed legacy gateway)"
+        ),
+        403: "forbidden; API key may lack permission for this mode or queue priority",
+        404: f"not found; check {ENV_API_BASE_URL} or task_id",
+        409: "conflict; task not ready or Idempotency-Key reused with different input/parameters",
+        410: "gone; retained task or idempotency record has expired",
+        413: "file exceeds gateway upload size limit",
+        415: "unsupported file format",
+        422: "validation error; check file, tier, priority, and query parameters",
+        429: "in-flight task limit reached; retry later",
+    }
+
+    if error.code == 503 and isinstance(detail_obj, dict) and detail_obj.get("task_id"):
+        raw_retained = str(detail_obj["task_id"])
+        try:
+            retained_id = validate_task_id(raw_retained)
+            return (
+                f"HTTP 503 (submission publication uncertain; task retained as {retained_id} — "
+                f"resume polling with --task-id {retained_id}): {reason}"
+            )
+        except ValueError:
+            pass
+
+    hint = hints.get(error.code)
+    if hint:
+        return f"HTTP {error.code} ({hint}): {reason}"
+    return f"HTTP {error.code}: {reason}"
 
 
 def normalize_plain_fulltext(value: str) -> str:
@@ -202,49 +515,9 @@ def normalize_plain_fulltext(value: str) -> str:
     return value.replace("\\_", "_")
 
 
-def request_fulltext(
-    api_url: str,
-    file_path: Path,
-    token: str,
-    provider: str | None,
-    model: str | None,
-    timeout: int,
-    insecure: bool,
-) -> str:
-    url = with_return_txt_true(api_url)
-    fields: dict[str, str] = {}
-    if provider:
-        fields["provider"] = provider
-    if model:
-        fields["model"] = model
-    body, boundary = build_multipart_body(
-        fields=fields,
-        file_field="file",
-        file_path=file_path,
-    )
-    req = request.Request(url, data=body, method="POST")
-    req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Accept", "application/json")
-    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-
-    context = None
-    if insecure:
-        context = ssl._create_unverified_context()
-
-    try:
-        with request.urlopen(req, timeout=timeout, context=context) as response:
-            payload_text = response.read().decode("utf-8")
-    except HTTPError as exc:
-        raise RuntimeError(parse_api_error(exc)) from exc
-    except URLError as exc:
-        raise RuntimeError(f"Request failed: {exc}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError("Request timed out.") from exc
-
-    try:
-        payload = json.loads(payload_text)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("API did not return valid JSON.") from exc
+def extract_fulltext(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        raise RuntimeError("API result payload must be a JSON object.")
 
     txt = payload.get("txt")
     if isinstance(txt, str) and txt.strip():
@@ -264,53 +537,469 @@ def request_fulltext(
     raise RuntimeError("No fulltext content found in API response ('txt' or 'result[].text').")
 
 
-def main() -> int:
-    args = parse_args()
+def _remaining_timeout(deadline: float, cap: float, context_msg: str) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError(context_msg)
+    return min(cap, remaining)
+
+
+def _read_response_bounded(
+    response: Any,
+    *,
+    deadline: float,
+    timeout_message: str,
+) -> bytes:
+    expected_length: int | None = None
+    headers = getattr(response, "headers", None)
+    if headers is not None and hasattr(headers, "get"):
+        raw_cl = headers.get("Content-Length")
+        if raw_cl is not None:
+            try:
+                parsed_cl = int(str(raw_cl).strip())
+                if parsed_cl >= 0:
+                    expected_length = parsed_cl
+            except ValueError:
+                expected_length = None
+
+    chunks: list[bytes] = []
+    received = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(timeout_message)
+        _set_response_socket_timeout(response, remaining)
+        chunk = response.read(READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+        if deadline - time.monotonic() <= 0:
+            raise RuntimeError(timeout_message)
+    if deadline - time.monotonic() <= 0:
+        raise RuntimeError(timeout_message)
+    if expected_length is not None and received < expected_length:
+        raise RuntimeError(
+            f"Truncated HTTP response body (received {received} of {expected_length} bytes)."
+        )
+    return b"".join(chunks)
+
+
+def _open_json(
+    req: request.Request,
+    *,
+    deadline: float,
+    timeout_cap: float,
+    insecure: bool,
+    timeout_message: str,
+    secret: str | None = None,
+    expected_status: int | None = None,
+) -> dict[str, Any]:
+    per_req_timeout = _remaining_timeout(deadline, timeout_cap, timeout_message)
+    handlers: list[Any] = [_NoRedirectHandler()]
+    if insecure:
+        handlers.append(request.HTTPSHandler(context=ssl._create_unverified_context()))
+    opener = request.build_opener(*handlers)
+
     try:
-        api_url = resolve_api_url(args.api_url)
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-    file_path = Path(args.file).expanduser().resolve()
-    if not file_path.exists():
-        print(f"File not found: {file_path}", file=sys.stderr)
-        return 2
-    if not file_path.is_file():
-        print(f"Not a regular file: {file_path}", file=sys.stderr)
-        return 2
+        with opener.open(req, timeout=per_req_timeout) as response:
+            status_code = getattr(response, "status", None)
+            if status_code is None and hasattr(response, "getcode"):
+                status_code = response.getcode()
+            if expected_status is not None and status_code is not None and status_code != expected_status:
+                raise RuntimeError(
+                    f"Unexpected HTTP {status_code} response (expected HTTP {expected_status})."
+                )
+            raw_bytes = _read_response_bounded(
+                response,
+                deadline=deadline,
+                timeout_message=timeout_message,
+            )
+    except HTTPError as exc:
+        raise RuntimeError(
+            parse_api_error(
+                exc,
+                secret=secret,
+                deadline=deadline,
+                timeout_message=timeout_message,
+            )
+        ) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise RuntimeError(timeout_message) from exc
+    except URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise RuntimeError(timeout_message) from exc
+        raise RuntimeError(
+            f"Request failed: {sanitize_diagnostic(str(exc), secret)}"
+        ) from exc
+    except http.client.HTTPException as exc:
+        raise RuntimeError(
+            f"Malformed or interrupted HTTP response: {sanitize_diagnostic(str(exc), secret)}"
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"Transport error: {sanitize_diagnostic(str(exc), secret)}"
+        ) from exc
+
     try:
-        validate_file_type(file_path)
+        payload_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("API response body is not valid UTF-8.") from exc
+
+    try:
+        payload = json.loads(payload_text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError("API did not return valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("API response must be a JSON object.")
+    return payload
+
+
+def check_ready(
+    base_url: str,
+    token: str,
+    *,
+    deadline: float | None = None,
+    timeout: float = STATUS_HTTP_TIMEOUT_CAP,
+    insecure: bool = False,
+) -> dict[str, Any]:
+    effective_deadline = deadline if deadline is not None else time.monotonic() + timeout
+    req = request.Request(f"{base_url.rstrip('/')}/ready", method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/json")
+    payload = _open_json(
+        req,
+        deadline=effective_deadline,
+        timeout_cap=STATUS_HTTP_TIMEOUT_CAP,
+        insecure=insecure,
+        timeout_message="Readiness check (GET /ready) timed out.",
+        secret=token,
+        expected_status=200,
+    )
+    status_value = payload.get("status")
+    if not isinstance(status_value, str) or status_value.strip().lower() != "ready":
+        raise RuntimeError(
+            f"Service is not ready (expected status='ready'): "
+            f"{sanitize_diagnostic(json.dumps(payload, ensure_ascii=False), token)}"
+        )
+    return payload
+
+
+def submit_task(
+    base_url: str,
+    submit_path: str,
+    file_path: Path,
+    token: str,
+    *,
+    tier: str = DEFAULT_TIER,
+    priority: str = DEFAULT_PRIORITY,
+    idempotency_key: str,
+    deadline: float,
+    insecure: bool = False,
+) -> str:
+    timeout_message = (
+        "Task submission timed out before receiving a task_id. "
+        f"Retry with --idempotency-key {idempotency_key} for the unchanged file and parameters."
+    )
+    _remaining_timeout(deadline, TRANSFER_HTTP_TIMEOUT_CAP, timeout_message)
+    url = build_submit_url(base_url, submit_path)
+    body, boundary = build_multipart_body(
+        fields={"tier": tier, "priority": priority},
+        file_field="file",
+        file_path=file_path,
+    )
+    # Re-verify deadline after disk read and multipart encoding so expired runs never POST.
+    _remaining_timeout(deadline, TRANSFER_HTTP_TIMEOUT_CAP, timeout_message)
+
+    req = request.Request(url, data=body, method="POST")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Idempotency-Key", idempotency_key)
+    req.add_header("Accept", "application/json")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+
+    payload = _open_json(
+        req,
+        deadline=deadline,
+        timeout_cap=TRANSFER_HTTP_TIMEOUT_CAP,
+        insecure=insecure,
+        timeout_message=timeout_message,
+        secret=token,
+    )
+    task_id = payload.get("task_id")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise RuntimeError(
+            "Task submission response missing 'task_id': "
+            f"{sanitize_diagnostic(json.dumps(payload, ensure_ascii=False), token)}"
+        )
+    try:
+        return validate_task_id(task_id)
     except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        print(f"Office formats supported: {OFFICE_FILE_TYPES_TEXT}.", file=sys.stderr)
+        raise RuntimeError(f"Task submission returned invalid task_id: {exc}") from exc
+
+
+def poll_task_until_success(
+    base_url: str,
+    task_id: str,
+    token: str,
+    *,
+    deadline: float,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
+    max_poll_interval: float = MAX_POLL_INTERVAL,
+    insecure: bool = False,
+) -> dict[str, Any]:
+    status_url = build_task_url(base_url, task_id, "status")
+    ceiling = max(0.01, max_poll_interval)
+    interval = min(ceiling, max(0.01, poll_interval))
+    last_state = "UNKNOWN"
+
+    while True:
+        timeout_msg = (
+            f"Task {task_id} timed out (last state: {last_state}). "
+            f"Resume polling with --task-id {task_id}."
+        )
+        req = request.Request(status_url, method="GET")
+        req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("Accept", "application/json")
+
+        payload = _open_json(
+            req,
+            deadline=deadline,
+            timeout_cap=STATUS_HTTP_TIMEOUT_CAP,
+            insecure=insecure,
+            timeout_message=timeout_msg,
+            secret=token,
+        )
+        raw_state = payload.get("state")
+        state = raw_state.strip().upper() if isinstance(raw_state, str) else ""
+        if not state:
+            raise RuntimeError(
+                f"Task {task_id} status response missing 'state': "
+                f"{sanitize_diagnostic(json.dumps(payload, ensure_ascii=False), token)}"
+            )
+        last_state = state
+
+        if state == "SUCCESS":
+            return payload
+
+        if state in ACTIVE_TASK_STATES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"Task {task_id} timed out (last state: {state}). "
+                    f"Resume polling with --task-id {task_id}."
+                )
+            time.sleep(min(interval, remaining))
+            interval = min(ceiling, interval * POLL_BACKOFF_FACTOR)
+            continue
+
+        error_detail = payload.get("error") or payload.get("detail")
+        stage = payload.get("stage")
+        parts = [f"Task {task_id} failed with state {state}"]
+        if isinstance(stage, str) and stage.strip():
+            parts.append(f"(stage: {sanitize_diagnostic(stage.strip(), token)})")
+        if error_detail is not None:
+            parts.append(f": {_format_detail(error_detail, token)}")
+        raise RuntimeError(" ".join(parts).replace(" :", ":"))
+
+
+def fetch_task_result(
+    base_url: str,
+    task_id: str,
+    token: str,
+    *,
+    deadline: float,
+    insecure: bool = False,
+) -> str:
+    result_url = build_task_url(base_url, task_id, "result")
+    timeout_msg = (
+        f"Downloading result for task {task_id} timed out. "
+        f"Retry with --task-id {task_id}."
+    )
+    req = request.Request(result_url, method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/json")
+    payload = _open_json(
+        req,
+        deadline=deadline,
+        timeout_cap=TRANSFER_HTTP_TIMEOUT_CAP,
+        insecure=insecure,
+        timeout_message=timeout_msg,
+        secret=token,
+    )
+    if deadline - time.monotonic() <= 0:
+        raise RuntimeError(timeout_msg)
+    return extract_fulltext(payload)
+
+
+def request_fulltext(
+    *,
+    base_url: str,
+    token: str,
+    file_path: Path | None = None,
+    task_id: str | None = None,
+    submit_path: str = MODE_PATHS[DEFAULT_MODE],
+    tier: str = DEFAULT_TIER,
+    priority: str = DEFAULT_PRIORITY,
+    idempotency_key: str | None = None,
+    timeout: int = 600,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
+    insecure: bool = False,
+    verify_ready: bool = False,
+) -> str:
+    deadline = time.monotonic() + max(1, timeout)
+
+    if verify_ready:
+        check_ready(base_url, token, deadline=deadline, insecure=insecure)
+
+    active_task_id = task_id
+    if active_task_id is None:
+        if file_path is None:
+            raise ValueError("Either file_path or task_id must be provided.")
+        resolved_key = validate_idempotency_key(idempotency_key)
+        print(
+            f"Idempotency-Key: {sanitize_diagnostic(resolved_key, token)}",
+            file=sys.stderr,
+            flush=True,
+        )
+        active_task_id = submit_task(
+            base_url=base_url,
+            submit_path=submit_path,
+            file_path=file_path,
+            token=token,
+            tier=tier,
+            priority=priority,
+            idempotency_key=resolved_key,
+            deadline=deadline,
+            insecure=insecure,
+        )
+        print(
+            f"Task ID: {sanitize_diagnostic(active_task_id, token)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        active_task_id = validate_task_id(active_task_id)
+
+    poll_task_until_success(
+        base_url=base_url,
+        task_id=active_task_id,
+        token=token,
+        deadline=deadline,
+        poll_interval=poll_interval,
+        insecure=insecure,
+    )
+    return fetch_task_result(
+        base_url=base_url,
+        task_id=active_task_id,
+        token=token,
+        deadline=deadline,
+        insecure=insecure,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    raw_token_for_redaction = os.environ.get(ENV_AUTH_TOKEN, "") or None
+
+    has_file = bool(args.file.strip())
+    has_task_id = args.task_id is not None
+    if has_file and has_task_id:
+        print("Provide either --file or --task-id, not both.", file=sys.stderr)
+        return 2
+    if not has_file and not has_task_id and not args.check_ready:
+        print(
+            "Provide --file to submit a document, --task-id to resume a task, "
+            "or --check-ready to verify gateway readiness.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.timeout < 1 or args.timeout > 86400:
+        print("--timeout must be between 1 and 86400 seconds.", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.poll_interval) or args.poll_interval <= 0:
+        print("--poll-interval must be a finite number greater than 0.", file=sys.stderr)
+        return 2
+    if not has_file and args.idempotency_key is not None:
+        print("--idempotency-key can only be used together with --file.", file=sys.stderr)
         return 2
 
     try:
-        token = env_required(ENV_AUTH_TOKEN)
-        provider = env_optional(ENV_PROVIDER)
-        model = env_optional(ENV_MODEL)
+        base_url, submit_path = resolve_endpoint(args.api_base_url, args.api_url, args.mode)
+        token = load_auth_token()
+        resolved_task_id = validate_task_id(args.task_id) if has_task_id else None
+        tier = DEFAULT_TIER
+        priority = DEFAULT_PRIORITY
+        resolved_key: str | None = None
+        if has_file:
+            tier = resolve_choice(args.tier, ENV_TIER, DEFAULT_TIER, VALID_TIERS, "tier")
+            priority = resolve_choice(
+                args.priority, ENV_PRIORITY, DEFAULT_PRIORITY, VALID_PRIORITIES, "priority"
+            )
+            resolved_key = validate_idempotency_key(args.idempotency_key)
     except ValueError as exc:
-        print(str(exc), file=sys.stderr)
+        print(sanitize_diagnostic(str(exc), raw_token_for_redaction), file=sys.stderr)
         return 2
+
+    file_path: Path | None = None
+    if has_file:
+        file_path = Path(args.file).expanduser().resolve()
+        if not file_path.exists():
+            print(f"File not found: {file_path}", file=sys.stderr)
+            return 2
+        if not file_path.is_file():
+            print(f"Not a regular file: {file_path}", file=sys.stderr)
+            return 2
+        try:
+            validate_file_type(file_path)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            print(f"Office formats supported: {OFFICE_FILE_TYPES_TEXT}.", file=sys.stderr)
+            return 2
+
+    if args.check_ready and not has_file and not has_task_id:
+        try:
+            payload = check_ready(
+                base_url=base_url,
+                token=token,
+                timeout=float(args.timeout),
+                insecure=bool(args.insecure),
+            )
+        except RuntimeError as exc:
+            print(sanitize_diagnostic(str(exc), token), file=sys.stderr)
+            return 1
+        safe_ready = {"status": "ready"}
+        if isinstance(payload.get("mineru_vlm"), str):
+            safe_ready["mineru_vlm"] = sanitize_diagnostic(payload["mineru_vlm"], token)
+        print(json.dumps(safe_ready, ensure_ascii=False))
+        return 0
 
     try:
         fulltext = request_fulltext(
-            api_url=api_url,
-            file_path=file_path,
+            base_url=base_url,
             token=token,
-            provider=provider,
-            model=model,
-            timeout=max(1, args.timeout),
+            file_path=file_path,
+            task_id=resolved_task_id,
+            submit_path=submit_path,
+            tier=tier,
+            priority=priority,
+            idempotency_key=resolved_key,
+            timeout=args.timeout,
+            poll_interval=args.poll_interval,
             insecure=bool(args.insecure),
+            verify_ready=bool(args.check_ready),
         )
     except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
+        print(sanitize_diagnostic(str(exc), token), file=sys.stderr)
         return 1
 
     if args.output:
         output_path = Path(args.output).expanduser().resolve()
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(fulltext, encoding="utf-8")
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(fulltext, encoding="utf-8")
+        except OSError as exc:
+            print(f"Failed to write output file '{output_path}': {exc}", file=sys.stderr)
+            return 1
         print(str(output_path))
     else:
         print(fulltext)

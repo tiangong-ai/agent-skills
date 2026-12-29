@@ -2,17 +2,17 @@
 
 This skill reads these environment variables:
 
-- `UNSTRUCTURED_AUTH_TOKEN`: FastAPI bearer token for `Authorization: Bearer <token>`.
-- `UNSTRUCTURED_PROVIDER` (optional): MinerU vision provider override, for example `openai`, `gemini`, `vllm`.
-- `UNSTRUCTURED_MODEL` (optional): Model name override for the selected provider, for example `Qwen/Qwen3.5-122B-A10B-FP8`.
-- `UNSTRUCTURED_API_BASE_URL`: API base URL, for example `https://your-unstructured-host:7770`.
+- `UNSTRUCTURED_API_BASE_URL` (required): Base URL of the asynchronous TianGong Unstructured gateway, for example `https://your-unstructured-host:7770`. Do not append `/mineru_with_images`.
+- `UNSTRUCTURED_AUTH_TOKEN` (required): Gateway Bearer API key for `Authorization: Bearer <token>`. Legacy synchronous-route tokens are rejected with HTTP 401.
+- `UNSTRUCTURED_TIER` (optional): Default MinerU parsing tier (`flash`, `basic`, `standard`, or `advanced`; defaults to `advanced`). Overridden by `--tier`.
+- `UNSTRUCTURED_PRIORITY` (optional): Default queue priority (`normal` or `urgent`; defaults to `normal`). Overridden by `--priority`.
 
 Example:
 
 ```bash
-export UNSTRUCTURED_AUTH_TOKEN="your-fastapi-bearer-token"
 export UNSTRUCTURED_API_BASE_URL="https://your-unstructured-host:7770"
-# Optional routing overrides. Omit them to let the service choose defaults.
-export UNSTRUCTURED_PROVIDER="vllm"
-export UNSTRUCTURED_MODEL="Qwen/Qwen3.5-122B-A10B-FP8"
+export UNSTRUCTURED_AUTH_TOKEN="your-gateway-bearer-api-key"
+# Optional overrides (defaults: advanced, normal)
+# export UNSTRUCTURED_TIER="advanced"
+# export UNSTRUCTURED_PRIORITY="normal"
 ```

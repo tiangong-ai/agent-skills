@@ -13,8 +13,8 @@ checkPaths:
   - README.zh-CN.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-21
-lastReviewedCommit: fade35233b631caacbdda621ac32d7e8f9526e07
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: 50468ea400aff80b3dc2ef6d862be207c990b8e0
 ---
 
 # Skills Repository Architecture
