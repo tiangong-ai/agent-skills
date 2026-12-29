@@ -20,12 +20,14 @@ from urllib import parse, request
 from urllib.error import HTTPError, URLError
 
 MODE_PATHS: dict[str, str] = {
-    "images": "/mineru_with_images/task",
     "parse": "/mineru/task",
+    "two-stage": "/two_stage/task",
+    "images": "/mineru_with_images/task",
 }
 PATH_TO_MODE: dict[str, str] = {path: mode for mode, path in MODE_PATHS.items()}
-LEGACY_SYNC_PATHS = frozenset({"/mineru_with_images", "/mineru"})
-DEFAULT_MODE = "images"
+LEGACY_SYNC_PATHS = frozenset({"/mineru_with_images", "/mineru", "/two_stage"})
+VALID_MODES = tuple(MODE_PATHS.keys())
+DEFAULT_MODE = "parse"
 VALID_TIERS = ("flash", "basic", "standard", "advanced")
 DEFAULT_TIER = "advanced"
 VALID_PRIORITIES = ("normal", "urgent")
@@ -33,10 +35,13 @@ DEFAULT_PRIORITY = "normal"
 
 ENV_AUTH_TOKEN = "UNSTRUCTURED_AUTH_TOKEN"
 ENV_API_BASE_URL = "UNSTRUCTURED_API_BASE_URL"
+ENV_MODE = "UNSTRUCTURED_MODE"
 ENV_TIER = "UNSTRUCTURED_TIER"
 ENV_PRIORITY = "UNSTRUCTURED_PRIORITY"
 
 ACTIVE_TASK_STATES = frozenset({"PENDING", "STARTED"})
+TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+TRANSIENT_GET_RETRY_DELAYS = (2.0, 4.0, 8.0, 16.0)
 STATUS_HTTP_TIMEOUT_CAP = 20.0
 TRANSFER_HTTP_TIMEOUT_CAP = 600.0
 DEFAULT_POLL_INTERVAL = 2.0
@@ -53,8 +58,6 @@ SUPPORTED_FILE_TYPES = (
     ".docx",
     ".dot",
     ".dotx",
-    ".gif",
-    ".jp2",
     ".jpeg",
     ".jpg",
     ".odp",
@@ -68,6 +71,7 @@ SUPPORTED_FILE_TYPES = (
     ".ppt",
     ".pptm",
     ".pptx",
+    ".tif",
     ".tiff",
     ".webp",
     ".xls",
@@ -124,7 +128,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Submit a local file to the asynchronous TianGong Unstructured API "
-            "(/mineru_with_images/task or /mineru/task), poll task status, and "
+            "(/mineru/task, /two_stage/task, or /mineru_with_images/task), "
+            "recover receipts via /receipts/{mode}, poll task status, and "
             "output plain fulltext only."
         )
     )
@@ -145,9 +150,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=tuple(MODE_PATHS.keys()),
+        choices=VALID_MODES,
         default=None,
-        help="Task mode: 'images' (/mineru_with_images/task, default) or 'parse' (/mineru/task).",
+        help=(
+            "Task mode: 'parse' (/mineru/task, default), "
+            "'two-stage' (/two_stage/task, recommended for image descriptions), or "
+            "'images' (/mineru_with_images/task). "
+            f"Defaults to {ENV_MODE} or '{DEFAULT_MODE}'."
+        ),
     )
     parser.add_argument(
         "--tier",
@@ -169,8 +179,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--idempotency-key",
         default=None,
         help=(
-            "Optional Idempotency-Key header (1..200 printable ASCII characters, no spaces). "
-            "Defaults to a generated UUID4."
+            "Idempotency-Key header (1..200 printable ASCII characters, no spaces). "
+            "With --file, defaults to a generated UUID4; without --file or --task-id, "
+            "looks up GET /receipts/{mode} and resumes polling without re-uploading."
         ),
     )
     parser.add_argument(
@@ -183,7 +194,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help=(
             "Optional compatibility URL override (base URL or full async task endpoint "
-            "/mineru_with_images/task or /mineru/task)."
+            "/mineru/task, /two_stage/task, or /mineru_with_images/task)."
         ),
     )
     parser.add_argument(
@@ -298,6 +309,8 @@ def resolve_endpoint(
     api_base_url_arg: str,
     api_url_arg: str,
     mode_arg: str | None,
+    *,
+    use_mode_env: bool = True,
 ) -> tuple[str, str]:
     base_arg = api_base_url_arg.strip()
     url_arg = api_url_arg.strip()
@@ -339,11 +352,11 @@ def resolve_endpoint(
         if clean_path == legacy_path or clean_path.endswith(legacy_path):
             raise ValueError(
                 f"Legacy synchronous endpoint '{legacy_path}' is no longer supported. "
-                "Provide the API base URL (or /mineru_with_images/task or /mineru/task)."
+                "Provide the API base URL (or /mineru/task, /two_stage/task, or "
+                "/mineru_with_images/task)."
             )
 
-    effective_mode = mode_arg or DEFAULT_MODE
-    submit_path = MODE_PATHS[effective_mode]
+    matched_url_mode: str | None = None
     base_path = clean_path
     for known_mode, known_path in MODE_PATHS.items():
         if clean_path == known_path or clean_path.endswith(known_path):
@@ -353,7 +366,7 @@ def resolve_endpoint(
                         f"Conflicting --mode '{mode_arg}' and --api-url endpoint '{known_path}' "
                         f"(which corresponds to --mode '{known_mode}')."
                     )
-                submit_path = known_path
+                matched_url_mode = known_mode
                 base_path = clean_path[: -len(known_path)]
                 break
             raise ValueError(
@@ -361,13 +374,30 @@ def resolve_endpoint(
                 f"{ENV_API_BASE_URL}/--api-base-url and select the route with --mode {known_mode}."
             )
 
+    if matched_url_mode is not None:
+        effective_mode = matched_url_mode
+    elif mode_arg is not None:
+        effective_mode = mode_arg
+    elif use_mode_env:
+        effective_mode = resolve_choice("", ENV_MODE, DEFAULT_MODE, VALID_MODES, "mode")
+    else:
+        effective_mode = DEFAULT_MODE
+    submit_path = MODE_PATHS[effective_mode]
+
     base_url = parse.urlunsplit((parsed.scheme, parsed.netloc, base_path.rstrip("/"), "", ""))
     return base_url, submit_path
 
 
 def build_submit_url(base_url: str, submit_path: str) -> str:
+    if PATH_TO_MODE.get(submit_path) == "two-stage":
+        return f"{base_url.rstrip('/')}{submit_path}"
     query = parse.urlencode([("chunk_type", "false"), ("return_txt", "true")])
     return f"{base_url.rstrip('/')}{submit_path}?{query}"
+
+
+def build_receipt_url(base_url: str, mode: str) -> str:
+    encoded_mode = parse.quote(mode, safe="")
+    return f"{base_url.rstrip('/')}/receipts/{encoded_mode}"
 
 
 def build_task_url(base_url: str, task_id: str, suffix: str) -> str:
@@ -446,6 +476,8 @@ def parse_api_error(
     secret: str | None = None,
     deadline: float | None = None,
     timeout_message: str | None = None,
+    idempotency_key: str | None = None,
+    mode: str | None = None,
 ) -> str:
     payload = ""
     if deadline is not None:
@@ -479,30 +511,59 @@ def parse_api_error(
 
     reason = detail_text or sanitize_diagnostic(str(error.reason), secret)
     hints = {
+        400: "bad request; check supported file type and extension",
         401: (
             f"authentication failed; check {ENV_AUTH_TOKEN} "
             "(key may be invalid, expired, or from the removed legacy gateway)"
         ),
-        403: "forbidden; API key may lack permission for this mode or queue priority",
-        404: f"not found; check {ENV_API_BASE_URL} or task_id",
+        403: (
+            "forbidden; API key may lack permission for this mode "
+            "(--mode parse|two-stage|images) or queue priority (--priority normal|urgent)"
+        ),
+        404: f"not found; check {ENV_API_BASE_URL}, task_id, or receipt mode/idempotency key",
         409: "conflict; task not ready or Idempotency-Key reused with different input/parameters",
         410: "gone; retained task or idempotency record has expired",
+        411: "length required; gateway requires explicit Content-Length",
         413: "file exceeds gateway upload size limit",
         415: "unsupported file format",
-        422: "validation error; check file, tier, priority, and query parameters",
+        421: f"misdirected request; verify Host in {ENV_API_BASE_URL}",
+        422: "validation error; check file, Idempotency-Key, tier, priority, and parameters",
         429: "in-flight task limit reached; retry later",
     }
 
-    if error.code == 503 and isinstance(detail_obj, dict) and detail_obj.get("task_id"):
-        raw_retained = str(detail_obj["task_id"])
-        try:
-            retained_id = validate_task_id(raw_retained)
-            return (
-                f"HTTP 503 (submission publication uncertain; task retained as {retained_id} — "
-                f"resume polling with --task-id {retained_id}): {reason}"
-            )
-        except ValueError:
-            pass
+    if error.code == 503 and isinstance(detail_obj, dict):
+        if detail_obj.get("task_id"):
+            raw_retained = str(detail_obj["task_id"])
+            try:
+                retained_id = validate_task_id(raw_retained)
+                return (
+                    f"HTTP 503 (submission publication uncertain; task retained as {retained_id} — "
+                    f"resume polling with --task-id {retained_id}): {reason}"
+                )
+            except ValueError:
+                pass
+        if detail_obj.get("publication") == "uncertain":
+            receipt_path = detail_obj.get("receipt")
+            receipt_mode = mode
+            if isinstance(receipt_path, str) and receipt_path.startswith("/receipts/"):
+                candidate = receipt_path.removeprefix("/receipts/").strip()
+                if candidate in MODE_PATHS:
+                    receipt_mode = candidate
+            if idempotency_key:
+                mode_flag = f" --mode {receipt_mode}" if receipt_mode else ""
+                safe_key = sanitize_diagnostic(idempotency_key, secret)
+                return (
+                    "HTTP 503 (submission publication uncertain; check receipt without "
+                    f"re-uploading via --idempotency-key {safe_key}{mode_flag}, "
+                    f"or retry the unchanged file with --idempotency-key {safe_key} if 404): "
+                    f"{reason}"
+                )
+            if isinstance(receipt_path, str) and receipt_path.strip():
+                safe_receipt = sanitize_diagnostic(receipt_path.strip(), secret)
+                return (
+                    f"HTTP 503 (submission publication uncertain; check receipt {safe_receipt} "
+                    f"with the original Idempotency-Key before re-uploading): {reason}"
+                )
 
     hint = hints.get(error.code)
     if hint:
@@ -585,6 +646,26 @@ def _read_response_bounded(
     return b"".join(chunks)
 
 
+def _parse_retry_after(headers: Any) -> float | None:
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, 60.0)
+
+
+def _can_retry(delay: float, deadline: float) -> bool:
+    remaining = deadline - time.monotonic()
+    return remaining > 0 and delay < remaining
+
+
 def _open_json(
     req: request.Request,
     *,
@@ -594,52 +675,101 @@ def _open_json(
     timeout_message: str,
     secret: str | None = None,
     expected_status: int | None = None,
+    retry_transient: bool = False,
+    idempotency_key: str | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
-    per_req_timeout = _remaining_timeout(deadline, timeout_cap, timeout_message)
     handlers: list[Any] = [_NoRedirectHandler()]
     if insecure:
         handlers.append(request.HTTPSHandler(context=ssl._create_unverified_context()))
     opener = request.build_opener(*handlers)
+    max_retries = len(TRANSIENT_GET_RETRY_DELAYS) if retry_transient else 0
 
-    try:
-        with opener.open(req, timeout=per_req_timeout) as response:
-            status_code = getattr(response, "status", None)
-            if status_code is None and hasattr(response, "getcode"):
-                status_code = response.getcode()
-            if expected_status is not None and status_code is not None and status_code != expected_status:
-                raise RuntimeError(
-                    f"Unexpected HTTP {status_code} response (expected HTTP {expected_status})."
+    raw_bytes: bytes = b""
+    for attempt in range(max_retries + 1):
+        per_req_timeout = _remaining_timeout(deadline, timeout_cap, timeout_message)
+        try:
+            with opener.open(req, timeout=per_req_timeout) as response:
+                status_code = getattr(response, "status", None)
+                if status_code is None and hasattr(response, "getcode"):
+                    status_code = response.getcode()
+                if (
+                    expected_status is not None
+                    and status_code is not None
+                    and status_code != expected_status
+                ):
+                    raise RuntimeError(
+                        f"Unexpected HTTP {status_code} response (expected HTTP {expected_status})."
+                    )
+                raw_bytes = _read_response_bounded(
+                    response,
+                    deadline=deadline,
+                    timeout_message=timeout_message,
                 )
-            raw_bytes = _read_response_bounded(
-                response,
-                deadline=deadline,
-                timeout_message=timeout_message,
-            )
-    except HTTPError as exc:
-        raise RuntimeError(
-            parse_api_error(
-                exc,
-                secret=secret,
-                deadline=deadline,
-                timeout_message=timeout_message,
-            )
-        ) from exc
-    except (TimeoutError, socket.timeout) as exc:
-        raise RuntimeError(timeout_message) from exc
-    except URLError as exc:
-        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            break
+        except HTTPError as exc:
+            if (
+                retry_transient
+                and exc.code in TRANSIENT_HTTP_STATUSES
+                and attempt < max_retries
+            ):
+                delay = _parse_retry_after(exc.headers) or TRANSIENT_GET_RETRY_DELAYS[attempt]
+                if _can_retry(delay, deadline):
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                    time.sleep(delay)
+                    if deadline - time.monotonic() > 0:
+                        continue
+                    raise RuntimeError(timeout_message) from exc
+            raise RuntimeError(
+                parse_api_error(
+                    exc,
+                    secret=secret,
+                    deadline=deadline,
+                    timeout_message=timeout_message,
+                    idempotency_key=idempotency_key,
+                    mode=mode,
+                )
+            ) from exc
+        except (TimeoutError, socket.timeout) as exc:
             raise RuntimeError(timeout_message) from exc
-        raise RuntimeError(
-            f"Request failed: {sanitize_diagnostic(str(exc), secret)}"
-        ) from exc
-    except http.client.HTTPException as exc:
-        raise RuntimeError(
-            f"Malformed or interrupted HTTP response: {sanitize_diagnostic(str(exc), secret)}"
-        ) from exc
-    except (OSError, ValueError) as exc:
-        raise RuntimeError(
-            f"Transport error: {sanitize_diagnostic(str(exc), secret)}"
-        ) from exc
+        except URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                raise RuntimeError(timeout_message) from exc
+            if retry_transient and attempt < max_retries:
+                delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
+                if _can_retry(delay, deadline):
+                    time.sleep(delay)
+                    if deadline - time.monotonic() > 0:
+                        continue
+                    raise RuntimeError(timeout_message) from exc
+            raise RuntimeError(
+                f"Request failed: {sanitize_diagnostic(str(exc), secret)}"
+            ) from exc
+        except http.client.HTTPException as exc:
+            if retry_transient and attempt < max_retries:
+                delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
+                if _can_retry(delay, deadline):
+                    time.sleep(delay)
+                    if deadline - time.monotonic() > 0:
+                        continue
+                    raise RuntimeError(timeout_message) from exc
+            raise RuntimeError(
+                f"Malformed or interrupted HTTP response: {sanitize_diagnostic(str(exc), secret)}"
+            ) from exc
+        except (OSError, ValueError) as exc:
+            if retry_transient and isinstance(exc, OSError) and attempt < max_retries:
+                delay = TRANSIENT_GET_RETRY_DELAYS[attempt]
+                if _can_retry(delay, deadline):
+                    time.sleep(delay)
+                    if deadline - time.monotonic() > 0:
+                        continue
+                    raise RuntimeError(timeout_message) from exc
+            raise RuntimeError(
+                f"Transport error: {sanitize_diagnostic(str(exc), secret)}"
+            ) from exc
 
     try:
         payload_text = raw_bytes.decode("utf-8")
@@ -697,14 +827,20 @@ def submit_task(
     deadline: float,
     insecure: bool = False,
 ) -> str:
+    mode = PATH_TO_MODE.get(submit_path, DEFAULT_MODE)
     timeout_message = (
         "Task submission timed out before receiving a task_id. "
-        f"Retry with --idempotency-key {idempotency_key} for the unchanged file and parameters."
+        f"Check receipt without re-uploading via --idempotency-key {idempotency_key} --mode {mode}, "
+        f"or retry the unchanged file with --idempotency-key {idempotency_key} if 404."
     )
     _remaining_timeout(deadline, TRANSFER_HTTP_TIMEOUT_CAP, timeout_message)
     url = build_submit_url(base_url, submit_path)
+    fields: dict[str, str] = {"tier": tier, "priority": priority}
+    if mode == "two-stage":
+        fields["chunk_type"] = "false"
+        fields["return_txt"] = "true"
     body, boundary = build_multipart_body(
-        fields={"tier": tier, "priority": priority},
+        fields=fields,
         file_field="file",
         file_path=file_path,
     )
@@ -724,6 +860,8 @@ def submit_task(
         insecure=insecure,
         timeout_message=timeout_message,
         secret=token,
+        idempotency_key=idempotency_key,
+        mode=mode,
     )
     task_id = payload.get("task_id")
     if not isinstance(task_id, str) or not task_id.strip():
@@ -735,6 +873,45 @@ def submit_task(
         return validate_task_id(task_id)
     except ValueError as exc:
         raise RuntimeError(f"Task submission returned invalid task_id: {exc}") from exc
+
+
+def lookup_receipt(
+    base_url: str,
+    mode: str,
+    idempotency_key: str,
+    token: str,
+    *,
+    deadline: float,
+    insecure: bool = False,
+) -> str:
+    receipt_url = build_receipt_url(base_url, mode)
+    timeout_message = (
+        f"Receipt lookup (GET /receipts/{mode}) timed out. "
+        f"Retry with --idempotency-key {idempotency_key} --mode {mode}."
+    )
+    req = request.Request(receipt_url, method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Idempotency-Key", idempotency_key)
+    req.add_header("Accept", "application/json")
+    payload = _open_json(
+        req,
+        deadline=deadline,
+        timeout_cap=STATUS_HTTP_TIMEOUT_CAP,
+        insecure=insecure,
+        timeout_message=timeout_message,
+        secret=token,
+        retry_transient=True,
+    )
+    task_id = payload.get("task_id")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise RuntimeError(
+            f"Receipt response missing 'task_id': "
+            f"{sanitize_diagnostic(json.dumps(payload, ensure_ascii=False), token)}"
+        )
+    try:
+        return validate_task_id(task_id)
+    except ValueError as exc:
+        raise RuntimeError(f"Receipt lookup returned invalid task_id: {exc}") from exc
 
 
 def poll_task_until_success(
@@ -768,6 +945,7 @@ def poll_task_until_success(
             insecure=insecure,
             timeout_message=timeout_msg,
             secret=token,
+            retry_transient=True,
         )
         raw_state = payload.get("state")
         state = raw_state.strip().upper() if isinstance(raw_state, str) else ""
@@ -825,6 +1003,7 @@ def fetch_task_result(
         insecure=insecure,
         timeout_message=timeout_msg,
         secret=token,
+        retry_transient=True,
     )
     if deadline - time.monotonic() <= 0:
         raise RuntimeError(timeout_msg)
@@ -853,30 +1032,47 @@ def request_fulltext(
 
     active_task_id = task_id
     if active_task_id is None:
-        if file_path is None:
-            raise ValueError("Either file_path or task_id must be provided.")
-        resolved_key = validate_idempotency_key(idempotency_key)
-        print(
-            f"Idempotency-Key: {sanitize_diagnostic(resolved_key, token)}",
-            file=sys.stderr,
-            flush=True,
-        )
-        active_task_id = submit_task(
-            base_url=base_url,
-            submit_path=submit_path,
-            file_path=file_path,
-            token=token,
-            tier=tier,
-            priority=priority,
-            idempotency_key=resolved_key,
-            deadline=deadline,
-            insecure=insecure,
-        )
-        print(
-            f"Task ID: {sanitize_diagnostic(active_task_id, token)}",
-            file=sys.stderr,
-            flush=True,
-        )
+        if file_path is not None:
+            resolved_key = validate_idempotency_key(idempotency_key)
+            print(
+                f"Idempotency-Key: {sanitize_diagnostic(resolved_key, token)}",
+                file=sys.stderr,
+                flush=True,
+            )
+            active_task_id = submit_task(
+                base_url=base_url,
+                submit_path=submit_path,
+                file_path=file_path,
+                token=token,
+                tier=tier,
+                priority=priority,
+                idempotency_key=resolved_key,
+                deadline=deadline,
+                insecure=insecure,
+            )
+            print(
+                f"Task ID: {sanitize_diagnostic(active_task_id, token)}",
+                file=sys.stderr,
+                flush=True,
+            )
+        elif idempotency_key is not None:
+            resolved_key = validate_idempotency_key(idempotency_key)
+            mode = PATH_TO_MODE.get(submit_path, DEFAULT_MODE)
+            active_task_id = lookup_receipt(
+                base_url=base_url,
+                mode=mode,
+                idempotency_key=resolved_key,
+                token=token,
+                deadline=deadline,
+                insecure=insecure,
+            )
+            print(
+                f"Task ID: {sanitize_diagnostic(active_task_id, token)}",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            raise ValueError("One of file_path, task_id, or idempotency_key must be provided.")
     else:
         active_task_id = validate_task_id(active_task_id)
 
@@ -903,13 +1099,17 @@ def main(argv: list[str] | None = None) -> int:
 
     has_file = bool(args.file.strip())
     has_task_id = args.task_id is not None
+    has_idempotency_key = args.idempotency_key is not None
     if has_file and has_task_id:
         print("Provide either --file or --task-id, not both.", file=sys.stderr)
         return 2
-    if not has_file and not has_task_id and not args.check_ready:
+    if has_task_id and has_idempotency_key:
+        print("Provide either --task-id or --idempotency-key, not both.", file=sys.stderr)
+        return 2
+    if not has_file and not has_task_id and not has_idempotency_key and not args.check_ready:
         print(
             "Provide --file to submit a document, --task-id to resume a task, "
-            "or --check-ready to verify gateway readiness.",
+            "--idempotency-key to look up a receipt, or --check-ready to verify gateway readiness.",
             file=sys.stderr,
         )
         return 2
@@ -919,12 +1119,15 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(args.poll_interval) or args.poll_interval <= 0:
         print("--poll-interval must be a finite number greater than 0.", file=sys.stderr)
         return 2
-    if not has_file and args.idempotency_key is not None:
-        print("--idempotency-key can only be used together with --file.", file=sys.stderr)
-        return 2
 
     try:
-        base_url, submit_path = resolve_endpoint(args.api_base_url, args.api_url, args.mode)
+        needs_mode = has_file or has_idempotency_key
+        base_url, submit_path = resolve_endpoint(
+            args.api_base_url,
+            args.api_url,
+            args.mode,
+            use_mode_env=needs_mode,
+        )
         token = load_auth_token()
         resolved_task_id = validate_task_id(args.task_id) if has_task_id else None
         tier = DEFAULT_TIER
@@ -935,6 +1138,8 @@ def main(argv: list[str] | None = None) -> int:
             priority = resolve_choice(
                 args.priority, ENV_PRIORITY, DEFAULT_PRIORITY, VALID_PRIORITIES, "priority"
             )
+            resolved_key = validate_idempotency_key(args.idempotency_key)
+        elif has_idempotency_key:
             resolved_key = validate_idempotency_key(args.idempotency_key)
     except ValueError as exc:
         print(sanitize_diagnostic(str(exc), raw_token_for_redaction), file=sys.stderr)
@@ -956,7 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Office formats supported: {OFFICE_FILE_TYPES_TEXT}.", file=sys.stderr)
             return 2
 
-    if args.check_ready and not has_file and not has_task_id:
+    if args.check_ready and not has_file and not has_task_id and not has_idempotency_key:
         try:
             payload = check_ready(
                 base_url=base_url,
@@ -967,7 +1172,10 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             print(sanitize_diagnostic(str(exc), token), file=sys.stderr)
             return 1
-        safe_ready = {"status": "ready"}
+        safe_ready: dict[str, Any] = {"status": "ready"}
+        for flag in ("parse", "images"):
+            if isinstance(payload.get(flag), bool):
+                safe_ready[flag] = payload[flag]
         if isinstance(payload.get("mineru_vlm"), str):
             safe_ready["mineru_vlm"] = sanitize_diagnostic(payload["mineru_vlm"], token)
         print(json.dumps(safe_ready, ensure_ascii=False))

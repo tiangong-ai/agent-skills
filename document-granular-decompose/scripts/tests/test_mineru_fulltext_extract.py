@@ -51,7 +51,11 @@ class AsyncUnstructuredStub:
         self.requests: list[dict[str, Any]] = []
         self.ready_response: tuple[int, dict[str, Any]] = (
             200,
-            {"status": "ready", "mineru_vlm": "healthy"},
+            {"status": "ready", "parse": True, "images": True},
+        )
+        self.receipt_response: tuple[int, dict[str, Any]] = (
+            200,
+            {"task_id": "11111111-2222-3333-4444-555555555555", "state": "STARTED"},
         )
         self.submit_response: tuple[int, dict[str, Any]] = (
             200,
@@ -62,13 +66,16 @@ class AsyncUnstructuredStub:
             (200, {"task_id": "11111111-2222-3333-4444-555555555555", "state": "STARTED"}),
             (200, {"task_id": "11111111-2222-3333-4444-555555555555", "state": "SUCCESS"}),
         ]
+        self.result_responses: list[tuple[int, dict[str, Any]]] = []
         self.result_response: tuple[int, dict[str, Any]] = (
             200,
             {"txt": r"UNSTRUCTURE\_CANARY\_42 keeps C:\notes and \*literal\*"},
         )
+        self.response_headers: dict[str, dict[str, str]] = {}
         self.raw_override: dict[str, tuple[int, dict[str, str], bytes]] = {}
         self._lock = threading.Lock()
         self._status_index = 0
+        self._result_index = 0
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._make_handler())
         self.base_url = f"http://127.0.0.1:{self._server.server_port}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -81,11 +88,16 @@ class AsyncUnstructuredStub:
             def log_message(self, format: str, *args: object) -> None:
                 return
 
-            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            def _send_json(
+                self, code: int, payload: dict[str, Any], extra_headers: dict[str, str] | None = None
+            ) -> None:
                 body = json.dumps(payload).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
+                if extra_headers:
+                    for key, value in extra_headers.items():
+                        self.send_header(key, value)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -126,16 +138,26 @@ class AsyncUnstructuredStub:
                     code, payload = stub.ready_response
                     self._send_json(code, payload)
                     return
+                if split.path in ("/receipts/parse", "/receipts/two-stage", "/receipts/images"):
+                    code, payload = stub.receipt_response
+                    self._send_json(code, payload)
+                    return
                 if split.path.startswith("/tasks/") and split.path.endswith("/status"):
                     with stub._lock:
                         idx = min(stub._status_index, len(stub.status_responses) - 1)
                         stub._status_index += 1
                         code, payload = stub.status_responses[idx]
-                    self._send_json(code, payload)
+                    self._send_json(code, payload, stub.response_headers.get("status"))
                     return
                 if split.path.startswith("/tasks/") and split.path.endswith("/result"):
-                    code, payload = stub.result_response
-                    self._send_json(code, payload)
+                    with stub._lock:
+                        if stub.result_responses:
+                            idx = min(stub._result_index, len(stub.result_responses) - 1)
+                            stub._result_index += 1
+                            code, payload = stub.result_responses[idx]
+                        else:
+                            code, payload = stub.result_response
+                    self._send_json(code, payload, stub.response_headers.get("result"))
                     return
                 self._send_json(404, {"detail": "Not Found"})
 
@@ -147,7 +169,7 @@ class AsyncUnstructuredStub:
                     code, headers, raw_body = stub.raw_override[split.path]
                     self._send_raw(code, headers, raw_body)
                     return
-                if split.path in ("/mineru_with_images/task", "/mineru/task"):
+                if split.path in ("/mineru/task", "/two_stage/task", "/mineru_with_images/task"):
                     code, payload = stub.submit_response
                     self._send_json(code, payload)
                     return
@@ -197,7 +219,7 @@ class MineruAsyncExtractTests(unittest.TestCase):
             timeout=15,
         )
 
-    def test_async_images_submit_poll_result_txt_and_underscore_normalization(self) -> None:
+    def test_async_default_parse_submit_poll_result_txt_and_underscore_normalization(self) -> None:
         self.stub.result_response = (
             200,
             {
@@ -225,12 +247,13 @@ class MineruAsyncExtractTests(unittest.TestCase):
         post_reqs = [r for r in self.stub.requests if r["method"] == "POST"]
         self.assertEqual(len(post_reqs), 1)
         submit = post_reqs[0]
-        self.assertEqual(submit["path"], "/mineru_with_images/task")
+        self.assertEqual(submit["path"], "/mineru/task")
         self.assertEqual(submit["query"], {"chunk_type": "false", "return_txt": "true"})
         self.assertEqual(
             submit["headers"]["authorization"],
             "Bearer secret-token-value-do-not-leak",
         )
+        self.assertTrue(submit["headers"].get("content-length", "").isdigit())
         generated_key = submit["headers"].get("idempotency-key", "")
         parsed_uuid = uuid.UUID(generated_key)
         self.assertEqual(parsed_uuid.version, 4)
@@ -257,6 +280,99 @@ class MineruAsyncExtractTests(unittest.TestCase):
                 req["headers"]["authorization"],
                 "Bearer secret-token-value-do-not-leak",
             )
+
+    def test_two_stage_and_images_modes_param_placement_and_env_mode(self) -> None:
+        self.stub.status_responses = [
+            (200, {"task_id": "11111111-2222-3333-4444-555555555555", "state": "SUCCESS"}),
+        ]
+        self.stub.result_response = (200, {"txt": "two stage text"})
+        proc_ts = self.run_cli(
+            ["--file", str(self.sample_pdf), "--poll-interval", "0.01"],
+            env_overrides={"UNSTRUCTURED_MODE": "two-stage"},
+        )
+        self.assertEqual(proc_ts.returncode, 0, msg=f"stderr={proc_ts.stderr!r}")
+        self.assertEqual(proc_ts.stdout.strip(), "two stage text")
+        ts_submit = [r for r in self.stub.requests if r["method"] == "POST"][-1]
+        self.assertEqual(ts_submit["path"], "/two_stage/task")
+        self.assertEqual(ts_submit["query"], {})
+        self.assertEqual(
+            ts_submit["fields"],
+            {
+                "tier": "advanced",
+                "priority": "normal",
+                "chunk_type": "false",
+                "return_txt": "true",
+            },
+        )
+
+        self.stub.result_response = (200, {"txt": "images text"})
+        proc_img = self.run_cli(
+            ["--file", str(self.sample_pdf), "--mode", "images", "--poll-interval", "0.01"],
+            env_overrides={"UNSTRUCTURED_MODE": "two-stage"},
+        )
+        self.assertEqual(proc_img.returncode, 0, msg=f"stderr={proc_img.stderr!r}")
+        self.assertEqual(proc_img.stdout.strip(), "images text")
+        img_submit = [r for r in self.stub.requests if r["method"] == "POST"][-1]
+        self.assertEqual(img_submit["path"], "/mineru_with_images/task")
+        self.assertEqual(img_submit["query"], {"chunk_type": "false", "return_txt": "true"})
+        self.assertEqual(img_submit["fields"], {"tier": "advanced", "priority": "normal"})
+
+        # --api-url compatibility for /two_stage/task overrides UNSTRUCTURED_MODE
+        self.stub.result_response = (200, {"txt": "two stage via api-url"})
+        proc_url = self.run_cli(
+            [
+                "--file",
+                str(self.sample_pdf),
+                "--api-url",
+                f"{self.stub.base_url}/two_stage/task",
+                "--poll-interval",
+                "0.01",
+            ],
+            env_overrides={
+                "UNSTRUCTURED_API_BASE_URL": None,
+                "UNSTRUCTURED_MODE": "parse",
+            },
+        )
+        self.assertEqual(proc_url.returncode, 0, msg=f"stderr={proc_url.stderr!r}")
+        self.assertEqual(proc_url.stdout.strip(), "two stage via api-url")
+        url_submit = [r for r in self.stub.requests if r["method"] == "POST"][-1]
+        self.assertEqual(url_submit["path"], "/two_stage/task")
+        self.assertEqual(url_submit["query"], {})
+        self.assertEqual(url_submit["fields"]["return_txt"], "true")
+
+    def test_receipt_recovery_without_reupload(self) -> None:
+        self.stub.receipt_response = (
+            200,
+            {"task_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "state": "STARTED"},
+        )
+        self.stub.status_responses = [
+            (200, {"task_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "state": "SUCCESS"}),
+        ]
+        self.stub.result_response = (200, {"txt": "recovered from receipt"})
+        proc = self.run_cli(
+            [
+                "--idempotency-key",
+                "idem-recover-01",
+                "--mode",
+                "two-stage",
+                "--poll-interval",
+                "0.01",
+            ],
+            env_overrides={"UNSTRUCTURED_TIER": "invalid-ignored-on-receipt"},
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr!r}")
+        self.assertEqual(proc.stdout.strip(), "recovered from receipt")
+        self.assertIn("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", proc.stderr)
+        self.assertEqual([r for r in self.stub.requests if r["method"] == "POST"], [])
+        self.assertEqual(
+            [r["path"] for r in self.stub.requests],
+            [
+                "/receipts/two-stage",
+                "/tasks/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/status",
+                "/tasks/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/result",
+            ],
+        )
+        self.assertEqual(self.stub.requests[0]["headers"]["idempotency-key"], "idem-recover-01")
 
     def test_result_chunks_fallback_normalizes_escaped_underscores(self) -> None:
         self.stub.status_responses = [
@@ -337,10 +453,14 @@ class MineruAsyncExtractTests(unittest.TestCase):
     def test_check_ready_strict_status_and_auth_error(self) -> None:
         ok = self.run_cli(
             ["--check-ready"],
-            env_overrides={"UNSTRUCTURED_TIER": "invalid-ignored-on-ready"},
+            env_overrides={
+                "UNSTRUCTURED_MODE": "invalid-ignored-on-ready",
+                "UNSTRUCTURED_TIER": "invalid-ignored-on-ready",
+            },
         )
         self.assertEqual(ok.returncode, 0, msg=f"stderr={ok.stderr!r}")
-        self.assertEqual(json.loads(ok.stdout)["status"], "ready")
+        ready_json = json.loads(ok.stdout)
+        self.assertEqual(ready_json, {"status": "ready", "parse": True, "images": True})
         self.assertEqual(self.stub.requests[-1]["path"], "/ready")
 
         self.stub.ready_response = (200, {})
@@ -579,17 +699,24 @@ class MineruAsyncExtractTests(unittest.TestCase):
         self.assertEqual(traversal_id.returncode, 2)
         both = self.run_cli(["--file", str(self.sample_pdf), "--task-id", "abc-123"])
         self.assertEqual(both.returncode, 2)
+        task_and_key = self.run_cli(["--task-id", "abc-123", "--idempotency-key", "key-1"])
+        self.assertEqual(task_and_key.returncode, 2)
 
         inf_poll = self.run_cli(["--file", str(self.sample_pdf), "--poll-interval", "inf"])
         self.assertEqual(inf_poll.returncode, 2)
         nan_poll = self.run_cli(["--file", str(self.sample_pdf), "--poll-interval", "nan"])
         self.assertEqual(nan_poll.returncode, 2)
 
-        bad_file = Path(self.temp_dir.name) / "payload.exe"
-        bad_file.write_bytes(b"MZ")
-        unsupported = self.run_cli(["--file", str(bad_file)])
-        self.assertEqual(unsupported.returncode, 2)
+        for unsupported_name in ("payload.exe", "anim.gif", "scan.jp2"):
+            bad_file = Path(self.temp_dir.name) / unsupported_name
+            bad_file.write_bytes(b"data")
+            unsupported = self.run_cli(["--file", str(bad_file)])
+            self.assertEqual(unsupported.returncode, 2, msg=unsupported_name)
         self.assertEqual(self.stub.requests, [])
+
+        tif_file = Path(self.temp_dir.name) / "scan.tif"
+        tif_file.write_bytes(b"II*\x00")
+        MODULE.validate_file_type(tif_file)
 
     def test_404_422_503_and_cli_overrides(self) -> None:
         self.stub.status_responses = [(404, {"detail": "Unknown durable task."})]
@@ -622,6 +749,25 @@ class MineruAsyncExtractTests(unittest.TestCase):
         self.assertIn("503", uncertain.stderr)
         self.assertIn("99999999-aaaa-bbbb-cccc-dddddddddddd", uncertain.stderr)
 
+        # 142 cluster gateway 503 uncertain publication format (no task_id, provides receipt path)
+        self.stub.submit_response = (
+            503,
+            {"detail": {"publication": "uncertain", "receipt": "/receipts/two-stage"}},
+        )
+        cluster_uncertain = self.run_cli(
+            [
+                "--file",
+                str(self.sample_pdf),
+                "--mode",
+                "two-stage",
+                "--idempotency-key",
+                "idem-cluster-503",
+            ]
+        )
+        self.assertEqual(cluster_uncertain.returncode, 1)
+        self.assertIn("503", cluster_uncertain.stderr)
+        self.assertIn("--idempotency-key idem-cluster-503 --mode two-stage", cluster_uncertain.stderr)
+
         legacy = self.run_cli(
             [
                 "--file",
@@ -633,6 +779,18 @@ class MineruAsyncExtractTests(unittest.TestCase):
         )
         self.assertEqual(legacy.returncode, 2)
         self.assertIn("Legacy synchronous endpoint", legacy.stderr)
+
+        legacy_ts = self.run_cli(
+            [
+                "--file",
+                str(self.sample_pdf),
+                "--api-url",
+                f"{self.stub.base_url}/two_stage",
+            ],
+            env_overrides={"UNSTRUCTURED_API_BASE_URL": None},
+        )
+        self.assertEqual(legacy_ts.returncode, 2)
+        self.assertIn("Legacy synchronous endpoint", legacy_ts.stderr)
 
         self.stub.submit_response = (
             200,
@@ -713,6 +871,49 @@ class MineruAsyncExtractTests(unittest.TestCase):
         trunc = self.run_cli(["--check-ready"])
         self.assertEqual(trunc.returncode, 1)
         self.assertIn("Truncated", trunc.stderr)
+
+    def test_transient_get_retries_on_status_and_result_never_on_post(self) -> None:
+        self.stub.status_responses = [
+            (503, {"detail": "RedisError"}),
+            (429, {"detail": "Window full"}),
+            (200, {"task_id": "retry-task-1", "state": "SUCCESS"}),
+        ]
+        self.stub.result_responses = [
+            (502, {"detail": "Bad Gateway"}),
+            (200, {"txt": "survived transient errors"}),
+        ]
+        sleeps: list[float] = []
+        with (
+            mock.patch.object(MODULE, "TRANSIENT_GET_RETRY_DELAYS", (0.01, 0.02, 0.04, 0.08)),
+            mock.patch.object(MODULE.time, "sleep", side_effect=sleeps.append),
+        ):
+            text = MODULE.request_fulltext(
+                base_url=self.stub.base_url,
+                token="secret-token",
+                task_id="retry-task-1",
+                timeout=30,
+                poll_interval=0.01,
+            )
+        self.assertEqual(text, "survived transient errors")
+        self.assertEqual(sleeps, [0.01, 0.02, 0.01])
+
+        # POST submit must never auto-retry on 503
+        self.stub.requests.clear()
+        self.stub.submit_response = (
+            503,
+            {"detail": {"publication": "uncertain", "receipt": "/receipts/parse"}},
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            MODULE.submit_task(
+                base_url=self.stub.base_url,
+                submit_path="/mineru/task",
+                file_path=self.sample_pdf,
+                token="secret-token",
+                idempotency_key="no-retry-post",
+                deadline=MODULE.time.monotonic() + 30.0,
+            )
+        self.assertIn("503", str(ctx.exception))
+        self.assertEqual(len([r for r in self.stub.requests if r["method"] == "POST"]), 1)
 
 
 if __name__ == "__main__":
