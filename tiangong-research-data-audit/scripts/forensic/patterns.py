@@ -1,7 +1,8 @@
 """Candidate retrieval on cell runs. Scores describe correspondences, never intent."""
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from itertools import repeat
 
 import numpy as np
 
@@ -272,6 +273,18 @@ def singles(i, v):
                 continue
             counts = np.bincount((vals.round() % 10).astype(int), minlength=10)
             if counts.max() >= 0.68 * n or counts[0] + counts[5] >= 0.85 * n:
+                extra = {}
+                caution = "check acquisition resolution and reporting precision"
+                for step in (0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625):
+                    frac = float(np.mean(np.abs(x / step - np.round(x / step)) < 1e-5))
+                    if frac >= 0.90:
+                        extra["quantization_step"] = step
+                        extra["quantization_fraction"] = round(frac, 4)
+                        caution = (
+                            f"possible binary/ADC quantization step ({step:g}); "
+                            "verify instrument resolution"
+                        )
+                        break
                 yield pattern(
                     i,
                     i,
@@ -283,80 +296,158 @@ def singles(i, v):
                     "digit-concentration",
                     places=places,
                     counts=counts.tolist(),
-                    caution="check acquisition resolution and reporting precision",
+                    caution=caution,
+                    **extra,
                 )
             break
 
 
-def find(items, stats, allowed):
+ANCHOR_QUANTUM = 64
+
+
+def _build_paper_schedule(items, papers=None):
+    """Build 3-level active-queue schedule: paper -> file -> worksheet -> vector."""
+    by_paper = defaultdict(lambda: defaultdict(list))
+    for i, item in enumerate(items):
+        if item["kind"] != "worksheet":
+            continue
+        fidx = item.get("file", i)
+        paper_key = papers[fidx] if (papers is not None and 0 <= fidx < len(papers)) else fidx
+        by_paper[paper_key][fidx].append(i)
+    paper_deques = deque()
+    for file_map in by_paper.values():
+        file_deques = deque()
+        for fidx, sheet_ids in file_map.items():
+            sheet_deques = deque()
+            for i in sheet_ids:
+                vecs = items[i]["_vectors"]
+                if vecs:
+                    # Each slot: [item_idx, vec_idx, vec, anchor_iter_or_None]
+                    v_deque = deque([i, vi, v, None] for vi, v in enumerate(vecs))
+                    sheet_deques.append(v_deque)
+            if sheet_deques:
+                file_deques.append((fidx, sheet_deques))
+        if file_deques:
+            paper_deques.append(file_deques)
+    return paper_deques
+
+
+def find(items, stats, allowed, papers=None):
     postings = defaultdict(list)
     count = Counter()
+    truncated_by_file = Counter()
     seen = set()
     found = {}
-    for i, item in enumerate(items):
+    for item in items:
         if item["kind"] != "worksheet":
             continue
         count["worksheets"] += 1
         count["formula_cells"] += item["formulas"]
         count["numeric_literals"] += item["literals"]
         count["numeric_vectors"] += item["vectors"]
-        for vi, v in enumerate(item["_vectors"]):
-            if count["numeric_anchors"] >= MAX_INDEX or count["numeric_checks"] >= MAX_VERIFY:
-                count["numeric_truncated_vectors"] += 1
-                continue
+
+    # Paper -> file -> worksheet -> vector active-queue scheduler with bounded anchor quanta
+    # so long vectors in early files can never starve later papers/files before MAX_INDEX hits.
+    paper_deques = _build_paper_schedule(items, papers)
+    budget_exhausted = False
+    while paper_deques and not budget_exhausted:
+        file_deques = paper_deques.popleft()
+        fidx, sheet_deques = file_deques.popleft()
+        v_deque = sheet_deques.popleft()
+        slot = v_deque.popleft()
+        i, vi, v, a_iter = slot
+        if a_iter is None:
             for m in singles(i, v):
                 found[i, vi, i, vi, m["pattern"]] = m
-            for key, y in anchors(v):
-                if count["numeric_anchors"] >= MAX_INDEX or count["numeric_checks"] >= MAX_VERIFY:
-                    count["numeric_truncated_vectors"] += 1
-                    break
-                count["numeric_anchors"] += 1
-                bucket = postings[key]
-                if len(bucket) >= 10:
-                    count["numeric_common_anchors"] += 1
+            a_iter = iter(anchors(v))
+            slot[3] = a_iter
+
+        exhausted_vec = False
+        for _ in range(ANCHOR_QUANTUM):
+            if count["numeric_anchors"] >= MAX_INDEX or count["numeric_checks"] >= MAX_VERIFY:
+                budget_exhausted = True
+                break
+            nxt = next(a_iter, None)
+            if nxt is None:
+                exhausted_vec = True
+                break
+            key, y = nxt
+            count["numeric_anchors"] += 1
+            bucket = postings[key]
+            if len(bucket) >= 10:
+                count["numeric_common_anchors"] += 1
+                continue
+            for j, vj, x in bucket:
+                if not allowed(j, i):
                     continue
-                for j, vj, x in bucket:
-                    if not allowed(j, i):
+                a = items[j]["_vectors"][vj]
+                if i == j and a["orientation"] != v["orientation"]:
+                    continue
+                # Canonicalize endpoint order so interleaved visiting never splits one pair into two groups.
+                if (i, vi) < (j, vj):
+                    li, lvi, la, lx, ri, rvi, rv, ry = i, vi, v, y, j, vj, a, x
+                else:
+                    li, lvi, la, lx, ri, rvi, rv, ry = j, vj, a, x, i, vi, v, y
+                if li == ri and lvi == rvi:
+                    if ry - lx < 5:
                         continue
-                    a = items[j]["_vectors"][vj]
-                    if i == j and a["orientation"] != v["orientation"]:
+                pair = (li, lvi, ri, rvi, ry - lx)
+                method = key[0]
+                # Distinct affine transforms can occupy the same diagonal.
+                token = (*pair, method)
+                if method == "linear":
+                    den = la["data"][lx + 1] - la["data"][lx]
+                    if abs(den) <= EPS:
                         continue
-                    if i == j and vj == vi and y - x < 5:
-                        continue
-                    pair = (j, vj, i, vi, y - x)
-                    method = key[0]
-                    # Distinct affine transforms can occupy the same diagonal.
-                    token = (*pair, method)
-                    if method == "linear":
-                        slope = (v["data"][y + 1] - v["data"][y]) / (
-                            a["data"][x + 1] - a["data"][x]
-                        )
-                        token += (
-                            round(float(slope), 6),
-                            round(float(v["data"][y] - slope * a["data"][x]), 6),
-                        )
-                    if token in seen:
-                        continue
-                    seen.add(token)
-                    count["numeric_checks"] += 1
-                    # Bound work even on repetitive long vectors with many offsets.
-                    size = min(x, y) + min(len(a["data"]) - x, len(v["data"]) - y)
-                    if a is v:
-                        size = min(size, y - x)
-                    # Reserve a separate budget for short experimental replicates.
-                    budget = "short_values" if size <= 512 else "long_values"
-                    limit = 12000000 if size <= 512 else 40000000
-                    if count[budget] + size > limit:
-                        count["numeric_comparison_skips"] += 1
-                        continue
-                    count[budget] += size
-                    count["numeric_values_compared"] += size
-                    m = verify(j, i, a, v, x, y, method, a is v)
-                    if m:
-                        prev = found.get(pair)
-                        if prev is None or m["points"] > prev["points"]:
-                            found[pair] = m
-                bucket.append((i, vi, y))
+                    slope = (rv["data"][ry + 1] - rv["data"][ry]) / den
+                    token += (
+                        round(float(slope), 6),
+                        round(float(rv["data"][ry] - slope * la["data"][lx]), 6),
+                    )
+                if token in seen:
+                    continue
+                seen.add(token)
+                count["numeric_checks"] += 1
+                # Bound work even on repetitive long vectors with many offsets.
+                size = min(lx, ry) + min(len(la["data"]) - lx, len(rv["data"]) - ry)
+                if la is rv:
+                    size = min(size, ry - lx)
+                # Reserve a separate budget for short experimental replicates.
+                budget = "short_values" if size <= 512 else "long_values"
+                limit = 12000000 if size <= 512 else 40000000
+                if count[budget] + size > limit:
+                    count["numeric_comparison_skips"] += 1
+                    continue
+                count[budget] += size
+                count["numeric_values_compared"] += size
+                m = verify(li, ri, la, rv, lx, ry, method, la is rv)
+                if m:
+                    prev = found.get(pair)
+                    if prev is None or m["points"] > prev["points"]:
+                        found[pair] = m
+                if count["numeric_checks"] >= MAX_VERIFY:
+                    budget_exhausted = True
+                    break
+            bucket.append((i, vi, y))
+            if budget_exhausted:
+                break
+
+        if not exhausted_vec:
+            v_deque.append(slot)
+        if v_deque:
+            sheet_deques.append(v_deque)
+        if sheet_deques:
+            file_deques.append((fidx, sheet_deques))
+        if file_deques:
+            paper_deques.append(file_deques)
+
+    # Account for every vector still queued (partially or completely unindexed) once budget hits.
+    for file_deques in paper_deques:
+        for fidx, sheet_deques in file_deques:
+            rem = sum(len(vd) for vd in sheet_deques)
+            if rem:
+                count["numeric_truncated_vectors"] += rem
+                truncated_by_file[fidx] += rem
     # Keep univariate patterns out of cross-only output. Promote only replicated progressions.
     groups = Counter(
         (
@@ -474,4 +565,6 @@ def find(items, stats, allowed):
             else:
                 count["numeric_examples_omitted"] += 1
     stats.update(count)
+    if truncated_by_file:
+        stats["_truncated_files"] = dict(truncated_by_file)
     return matches

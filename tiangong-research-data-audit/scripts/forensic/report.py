@@ -164,21 +164,38 @@ def overview(result, out):
     files = result["files"]
     incomplete = sum(f["status"] != "screened" for f in files)
     cross = sum(m["relation"] == "cross-paper" for m in result["matches"])
+    bp = len(result.get("boilerplate_matches", []))
     body = [
         "# 科研数据筛查摘要",
         f"共 {stats['papers']} 个作品标识，{len(files)} 份文件，{incomplete} 份有覆盖限制。"
         f"提取 {stats['images']} 个图像对象及 {stats['series']} 段曲线。",
         f"模式 {result['mode']} / {result['scope']}。共 {stats['matches']} 组对应，跨作品 {cross} 组。"
-        f"优先复核 {stats['candidates']} 组，另有 {stats['matches'] - stats['candidates']} 组需要检查语境。",
+        f"优先复核 {stats['candidates']} 组，另有 {stats['matches'] - stats['candidates']} 组需要检查语境。"
+        + (f"另折叠首页重复出版/页眉徽标 {bp} 组（见 report.json boilerplate_matches）。" if bp else ""),
         f"未支持或链接文件 {len(result['skipped_files'])} 个。接缝辅助观察{str(len(result['seams'])) + ' 条' if result['inspect_seams'] else '未启用'}。",
         f"指定来源回查 {len(result['checks'])} 组。见 report.html 及 report.json 的 checks。",
         "先核对两处样品、图注、版本和共用底稿。仅报告技术对应，不判断主观意图。"
         "未命中不能证明没有复用。未查与失败记录见 coverage.csv。",
     ]
     if "worksheets" in stats:
+        ts_count = sum(
+            len(o.get("timestamp_anomalies", []))
+            for o in result["items"]
+            if o["kind"] == "worksheet"
+        )
+        truncs = result.get("numeric_truncations", [])
+        trunc_note = (
+            "触发向量截断的文件（建议拆批单独复查）："
+            + "、".join(f"{t['path']} ({t['truncated_vectors']})" for t in truncs[:10])
+            + "。"
+            if truncs
+            else ""
+        )
+        ts_note = f"日期列时间戳异常提示 {ts_count} 条（见 worksheets.csv）。" if ts_count else ""
         body.append(
             f"工作表 {stats['worksheets']} 张，数值 {stats['numeric_literals']} 个，未执行的公式 {stats['formula_cells']} 个。"
             f"受限跳过的比对 {stats.get('numeric_comparison_skips', 0)}，受限跳过的向量 {stats.get('numeric_truncated_vectors', 0)}，高频索引跳过 {stats.get('numeric_common_anchors', 0)}，合并同类片段 {stats.get('numeric_collapsed', 0)}，未展开 {stats.get('numeric_examples_omitted', 0)}。"
+            f"{trunc_note}{ts_note}"
             "逐表范围与相邻公式引用变化见 worksheets.csv。"
         )
         with (out / "worksheets.csv").open("w", newline="", encoding="utf-8-sig") as stream:
@@ -194,6 +211,7 @@ def overview(result, out):
                 "excluded",
                 "formula_examples",
                 "formula_transitions",
+                "timestamp_anomalies",
             ]
             writer.writerow(["path", *keys])
             for obj in result["items"]:
@@ -203,9 +221,9 @@ def overview(result, out):
                             safe(files[obj["file"]]["path"]),
                             *[
                                 safe(
-                                    json.dumps(obj[k], ensure_ascii=False)
-                                    if isinstance(obj[k], list)
-                                    else obj[k]
+                                    json.dumps(obj.get(k, []), ensure_ascii=False)
+                                    if isinstance(obj.get(k), list)
+                                    else obj.get(k, "")
                                 )
                                 for k in keys
                             ],
@@ -347,6 +365,20 @@ def write(result, items, out, limit):
                 f'<p>工作表 {stats["worksheets"]} 张 · <a href="worksheets.csv">逐表复核清单及公式引用变化</a>。公式不执行。数值卡显示片段前六项，合并的其余对应见卡片下方。'
                 f"未展开示例 {stats.get('numeric_examples_omitted', 0)}，受限跳过向量 {stats.get('numeric_truncated_vectors', 0)}。短串须对照舍入规则及重复设计。</p>"
             )
+        if result.get("boilerplate_matches"):
+            emit(
+                f"<details><summary>已折叠的首页重复出版/页眉徽标（{len(result['boilerplate_matches'])} 组，不计入跨文关联）</summary>"
+            )
+            for bm in result["boilerplate_matches"][:50]:
+                a, b = items[bm["a"]], items[bm["b"]]
+                emit(
+                    "<p>"
+                    + escape(locator(a, files[a["file"]]))
+                    + " ↔ "
+                    + escape(locator(b, files[b["file"]]))
+                    + "</p>"
+                )
+            emit("</details>")
         if result["seams"]:
             emit("<details><summary>整行或整列亮度突变 · 单独核查拼版、边界和压缩</summary>")
             for seam in result["seams"]:

@@ -671,3 +671,256 @@ class Cases(unittest.TestCase):
             self.assertGreaterEqual(hits[0]["off_peak_steps"], 40)
         finally:
             sys.path.pop(0)
+
+    def test_exhaustive_stretched_spectrum_and_negative_control(self):
+        sys.path.insert(0, str(ENTRY.parent))
+        try:
+            from forensic import spectrum
+
+            x = np.arange(512, dtype=float)
+            items = [{"_x": x}, {"_x": x}]
+            rng = np.random.default_rng(707)
+            peak = 110 * np.exp(-(((x - 210) / 7) ** 2))
+            base = peak + rng.normal(size=512) * 2.0
+            # Stretch horizontal axis by +5.3% (well outside old ±1.56% range).
+            stretched = np.interp(np.linspace(0, 511 / 1.053, 512), np.arange(512), base)
+            stats = {"graph_lags": 0}
+            hits = list(
+                spectrum.graphic_matches(
+                    items, {0: base, 1: stretched}, set(), stats, True, lambda i, j: i != j
+                )
+            )
+            self.assertEqual(len(hits), 1)
+            self.assertLess(abs(hits[0].get("stretch_ratio", 1.0) - (1.0 / 1.053)), 0.015)
+            # Negative control: shared stretched peak only, independent off-peak noise.
+            unrelated = np.interp(
+                np.linspace(0, 511 / 1.053, 512), np.arange(512), peak + rng.normal(size=512) * 2.0
+            )
+            self.assertEqual(
+                list(
+                    spectrum.graphic_matches(
+                        items, {0: base, 1: unrelated}, set(), stats, True, lambda i, j: i != j
+                    )
+                ),
+                [],
+            )
+        finally:
+            sys.path.pop(0)
+
+    def test_microscopy_footer_and_top_label_crop_match(self):
+        # SEM-like micrograph with full-width black bottom instrument bar and white top banner.
+        base = self.image()  # 400x520 continuous texture
+        sem_a = base.copy()
+        sem_a[352:, :] = 12
+        cv.putText(sem_a, "Mag 5000x  10.0 kV  WD 8.2 mm  500 nm", (20, 384), cv.FONT_HERSHEY_SIMPLEX, 0.7, (245, 245, 245), 2)
+        cv.rectangle(sem_a, (160, 0), (360, 44), (255, 255, 255), -1)
+        cv.putText(sem_a, "Sample-A", (185, 32), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2)
+
+        # Cropped 11% on right + replaced top white label banner + different bottom bar text.
+        sem_b = base[:, :462].copy()
+        sem_b[352:, :] = 10
+        cv.putText(sem_b, "Mag 10000x  15.0 kV  WD 6.1 mm  200 nm", (15, 384), cv.FONT_HERSHEY_SIMPLEX, 0.65, (245, 245, 245), 2)
+        cv.rectangle(sem_b, (130, 0), (340, 48), (255, 255, 255), -1)
+        cv.putText(sem_b, "Modified-B", (145, 34), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2)
+
+        cv.imwrite(str(self.root / "sem_a.png"), sem_a)
+        cv.imwrite(str(self.root / "sem_b.png"), sem_b)
+        hits = self.run_case()["matches"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["kind"], "overlap")
+
+    def test_bright_border_specimen_preserves_recall(self):
+        # Codex P1-14 regression fixture: bright textured specimen region touching top border
+        # must NOT be erased by border label-box masking.
+        rng = np.random.default_rng(919)
+        specimen = np.full((80, 320, 3), 248, dtype=np.uint8)
+        for _ in range(70):
+            cx = int(rng.integers(10, 310))
+            cy = int(rng.integers(8, 72))
+            rad = int(rng.integers(3, 8))
+            shade = int(rng.integers(35, 160))
+            cv.circle(specimen, (cx, cy), rad, (shade, shade, shade), -1)
+        specimen = cv.GaussianBlur(specimen, (3, 3), 0.8)
+        img_a = np.full((400, 520, 3), 120, dtype=np.uint8)
+        img_b = np.full((400, 520, 3), 140, dtype=np.uint8)
+        img_a[0:80, 60:380] = specimen
+        img_b[0:80, 140:460] = specimen
+        cv.imwrite(str(self.root / "spec_a.png"), img_a)
+        cv.imwrite(str(self.root / "spec_b.png"), img_b)
+        hits = self.run_case()["matches"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["kind"], "overlap")
+
+    def test_seam_hints_suppress_white_gutter_collage_and_axes(self):
+        # Two continuous panels separated by a pure white collage gutter should not fire seam_hints.
+        left = self.image()[:, :240]
+        right = self.image()[:, :240]
+        collage = np.hstack([left, np.full((400, 12, 3), 255, dtype=np.uint8), right])
+        cv.imwrite(str(self.root / "collage.png"), collage)
+        report = self.run_case("--inspect-seams")
+        self.assertEqual(report["seams"], [])
+
+    def test_boilerplate_page1_logo_folding_and_oversized_stage(self):
+        sys.path.insert(0, str(ENTRY.parent))
+        try:
+            import forensics as fx
+
+            # 3 papers share an identical page-1 top-margin logo; 3 also have partial-overlap photos on page 1.
+            files = [dict(paper=f"P{i}", path=f"P{i}.pdf") for i in range(3)]
+            items = [
+                dict(kind="image", file=0, page=1, photo=False, pixels="logo", page_box=[20, 720, 90, 770], page_wh=[600, 800]),
+                dict(kind="image", file=1, page=1, photo=False, pixels="logo", page_box=[22, 718, 92, 768], page_wh=[600, 800]),
+                dict(kind="image", file=2, page=1, photo=False, pixels="logo", page_box=[21, 721, 91, 771], page_wh=[600, 800]),
+                dict(kind="image", file=0, page=1, photo=True, pixels="p0", page_box=[100, 20, 300, 150], page_wh=[600, 800]),
+                dict(kind="image", file=1, page=1, photo=True, pixels="p1", page_box=[100, 20, 300, 150], page_wh=[600, 800]),
+                dict(kind="image", file=2, page=1, photo=True, pixels="p2", page_box=[100, 20, 300, 150], page_wh=[600, 800]),
+            ]
+            matches = [
+                dict(a=0, b=1, kind="identical-pixels", review="candidate", check=[]),
+                dict(a=0, b=2, kind="identical-pixels", review="candidate", check=[]),
+                dict(a=3, b=4, kind="overlap", review="candidate", check=[]),
+                dict(a=4, b=5, kind="overlap", review="candidate", check=[]),
+            ]
+            kept, folded = fx.separate_boilerplate_logos(matches, items, files)
+            self.assertEqual(len(folded), 2)
+            # Partial-overlap photographic candidates MUST NOT be folded as logos!
+            self.assertEqual(len(kept), 2)
+            self.assertEqual({(m["a"], m["b"]) for m in kept}, {(3, 4), (4, 5)})
+
+            # Verify stage_corpus downsamples oversized PNG inside a .docx cleanly using OpenCV.
+            import stage_corpus as sc
+            from zipfile import ZipFile
+
+            big_img = self.image()  # 400x520 = 208,000 px
+            ok, buf = cv.imencode(".png", big_img)
+            self.assertTrue(ok)
+            docx_path = self.base / "oversized_si.docx"
+            with ZipFile(docx_path, "w") as z:
+                z.writestr("word/media/huge.png", buf.tobytes())
+                z.writestr(
+                    "word/document.xml",
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+                )
+            st_out = self.base / "staged_big"
+            res = sc.stage_corpus(docx_path, st_out, max_pixels=180_000, target_pixels=120_000)
+            self.assertEqual(res["staged_files"], 1)
+            self.assertEqual(res["conversions"][0]["kind"], "oversized_image_downsample")
+            self.assertTrue(list((st_out / "oversized_originals").glob("*.png")))
+        finally:
+            sys.path.pop(0)
+
+    def test_review2_border_specimen_logo_photo_and_exhaustive_spectrum(self):
+        # 1. Codex P1-1 reproduction: 64x500 border specimen strips (both bright textured AND dark
+        # bar-triggering strip where _annotation_mask activates!) with independently textured interiors.
+        for label, bg_val, dot_val, y0, n_dots in [
+            ("bright_top", 240, 20, 0, 300),
+            ("dark_bot", 10, 225, 336, 130),
+        ]:
+            rng = np.random.default_rng(123 if label == "bright_top" else 456)
+            strip = np.full((64, 500, 3), bg_val, dtype=np.uint8)
+            for _ in range(n_dots):
+                cx = int(rng.integers(5, 495))
+                cy = int(rng.integers(4, 60))
+                rad = int(rng.integers(1, 4))
+                cv.circle(strip, (cx, cy), rad, (dot_val, dot_val, dot_val), -1)
+            rng1 = np.random.default_rng(11)
+            bg_a = cv.GaussianBlur(rng1.integers(55, 195, (400, 520, 3), dtype=np.uint8), (5, 5), 1.4)
+            for _ in range(260):
+                cv.circle(bg_a, (int(rng1.integers(10, 510)), int(rng1.integers(70, 330))), int(rng1.integers(4, 14)), (int(rng1.integers(25, 220)),) * 3, -1)
+            rng2 = np.random.default_rng(22)
+            bg_b = cv.GaussianBlur(rng2.integers(55, 195, (400, 520, 3), dtype=np.uint8), (5, 5), 1.4)
+            for _ in range(260):
+                cv.circle(bg_b, (int(rng2.integers(10, 510)), int(rng2.integers(70, 330))), int(rng2.integers(4, 14)), (int(rng2.integers(25, 220)),) * 3, -1)
+            bg_a[y0 : y0 + 64, 0:500] = strip
+            bg_b[y0 : y0 + 64, 20:520] = strip
+            sub = self.base / f"border_{label}"
+            sub.mkdir()
+            cv.imwrite(str(sub / "a.png"), bg_a)
+            cv.imwrite(str(sub / "b.png"), bg_b)
+            out = self.base / f"out_{label}"
+            res = subprocess.run(
+                [sys.executable, "-B", str(ENTRY), str(sub), "--out", str(out), "--jobs", "1"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            hits = json.loads((out / "report.json").read_text())["matches"]
+            self.assertTrue(any(h["kind"] == "overlap" for h in hits), (label, hits, res.stderr))
+
+        # 2. Photographic 88x60 margin objects AND figure-captioned monochrome bar charts on page 1
+        # must NOT be folded as publisher logos.
+        sys.path.insert(0, str(ENTRY.parent))
+        try:
+            import forensics as fx
+            import stage_corpus as sc
+            from forensic import biff8, ingest, spectrum
+
+            files = [dict(paper=f"P{i}", path=f"P{i}.pdf") for i in range(3)]
+            items = [
+                dict(kind="image", file=i, page=1, photo=True, pixels="same_photo", page_box=[20, 720, 108, 780], page_wh=[600, 800])
+                for i in range(3)
+            ] + [
+                dict(
+                    kind="image",
+                    file=i,
+                    page=1,
+                    photo=False,
+                    pixels="bar_chart",
+                    page_box=[40, 664, 260, 765],
+                    page_wh=[600, 800],
+                    caption_candidate="Figure 1. Signal by treatment",
+                )
+                for i in range(3)
+            ]
+            matches = [
+                dict(a=0, b=1, kind="identical-pixels", review="candidate", check=[]),
+                dict(a=0, b=2, kind="identical-pixels", review="candidate", check=[]),
+                dict(a=3, b=4, kind="identical-pixels", review="candidate", check=[]),
+                dict(a=3, b=5, kind="identical-pixels", review="candidate", check=[]),
+            ]
+            kept, folded = fx.separate_boilerplate_logos(matches, items, files)
+            self.assertEqual(len(folded), 0)
+            self.assertEqual(len(kept), 4)
+
+            # 3. Exhaustive spectrum.find() must NOT suppress a separate width-553 stretched segment
+            # when an ordinary unstretched sequence segment already matched elsewhere on the same pair!
+            rng3 = np.random.default_rng(314)
+            x512 = np.arange(512, dtype=float)
+            a_curve = rng3.normal(size=512) * 3.0
+            b_curve = rng3.normal(size=512) * 3.0
+            # Plant an exact 96-point ordinary segment at [20:116] AND a separate exact width-553 segment at [260:380].
+            b_curve[20:116] = a_curve[20:116]
+            b_stretched_553 = np.interp(np.linspace(0, 511, 553), np.arange(512), b_curve)
+            a_curve[260:380] = b_stretched_553[280:400]
+            items_sp = [
+                dict(list(spectrum.series(x512, a_curve, "A", [], kind="vector", start=0, axis="page-points"))[0], file=0),
+                dict(list(spectrum.series(x512, b_curve, "B", [], kind="vector", start=0, axis="page-points"))[0], file=1),
+            ]
+            stats = dict(lags_verified=0, graph_lags=0)
+            fhits = spectrum.find(items_sp, stats, True, lambda i, j: i != j)
+            self.assertTrue(any(h["kind"] == "sequence" for h in fhits), fhits)
+            plotted = [h for h in fhits if h["kind"] == "plotted"]
+            self.assertEqual(len(plotted), 1, fhits)
+            self.assertGreater(plotted[0]["difference_correlation"], 0.99)
+            self.assertGreater(plotted[0].get("stretch_ratio", 1.0), 1.05)
+
+            # 4. Direct XLSX staging preserves automatic worksheet + spectrum extraction equivalence!
+            raw_x = self.base / "direct_xlsx_in"
+            raw_x.mkdir()
+            cells = {(1, 1): ("string", "x"), (1, 2): ("string", "y")}
+            for idx in range(100):
+                cells[idx + 2, 1] = ("number", float(idx))
+                cells[idx + 2, 2] = ("number", float(np.sin(idx * 0.2) * 10 + 20))
+            biff8.write_xlsx([dict(name="Data", hidden=False, cells=cells)], raw_x / "run.xlsx")
+            (raw_x / "papers.json").write_text(
+                json.dumps({"files": [{"path": "run.xlsx", "sheet": "Data"}]}), encoding="utf8"
+            )
+            orig_kinds = sorted(o["kind"] for o in ingest.extract(raw_x / "run.xlsx", {"sheet": "Data"})["items"])
+            st_x = self.base / "direct_xlsx_out"
+            sc.stage_corpus(raw_x, st_x)
+            st_cfg = json.loads((st_x / "staged/papers.json").read_text())["files"][0]
+            staged_kinds = sorted(o["kind"] for o in ingest.extract(st_x / "staged" / st_cfg["path"], st_cfg)["items"])
+            self.assertEqual(orig_kinds, ["spectrum", "worksheet"])
+            self.assertEqual(staged_kinds, orig_kinds)
+        finally:
+            sys.path.pop(0)

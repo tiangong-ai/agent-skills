@@ -326,6 +326,7 @@ def find(items, stats, all_pairs, allowed):
                 yield hit
 
     self_periods = {}
+    covered_intervals = defaultdict(list)
     for i, j, lag in offsets():
         if i == j:
             if i not in self_periods:
@@ -341,6 +342,13 @@ def find(items, stats, all_pairs, allowed):
             shift = right[0] - ax * left[0]
             if np.max(np.abs(left * ax + shift - right)) > 0.1 * np.median(np.diff(right)):
                 continue
+            if all_pairs and i != j:
+                xa = a["_x"]
+                span_x = float(xa[-1] - xa[0])
+                if span_x > 0:
+                    lo = int(round((min(float(left[0]), float(left[-1])) - float(xa[0])) / span_x * (GRAPH_POINTS - 1)))
+                    hi = int(round((max(float(left[0]), float(left[-1])) - float(xa[0])) / span_x * (GRAPH_POINTS - 1)))
+                    covered_intervals[i, j].append((lo, hi))
             result.append(
                 dict(
                     kind="sequence",
@@ -364,7 +372,17 @@ def find(items, stats, all_pairs, allowed):
             continue
         x = item["_x"]
         curves[i] = np.interp(np.linspace(x[0], x[-1], GRAPH_POINTS), x, raw[i])
-    result.extend(graphic_matches(items, curves, done, stats, all_pairs, allowed))
+    result.extend(
+        graphic_matches(
+            items,
+            curves,
+            set() if all_pairs else done,
+            stats,
+            all_pairs,
+            allowed,
+            covered_intervals=covered_intervals if all_pairs else None,
+        )
+    )
     existing = {(m["a"], m["b"]): m for m in result}
     for m in stacked_residuals(items, allowed):
         earlier = existing.get((m["a"], m["b"]))
@@ -408,7 +426,7 @@ def graphic_candidates(curves, stats, all_pairs):
     yield from sorted(choices)
 
 
-def graphic_matches(items, curves, done, stats, all_pairs, allowed):
+def graphic_matches(items, curves, done, stats, all_pairs, allowed, covered_intervals=None):
     stats["single_peak_windows_rejected"] = 0
     if not curves:
         return
@@ -416,91 +434,174 @@ def graphic_matches(items, curves, done, stats, all_pairs, allowed):
     def highpass(x):
         return (x - cv.blur(x[None], (11, 1))[0]).astype(np.float32)
 
+    def norm_windows(arr):
+        win = np.lib.stride_tricks.sliding_window_view(arr, 96)
+        centered = win - win.mean(axis=1, keepdims=True)
+        norms = np.linalg.norm(centered, axis=1, keepdims=True)
+        return np.divide(centered, np.maximum(norms, 1e-12)).astype(np.float32), norms[:, 0] > 1e-7
+
     hp = {k: highpass(v) for k, v in curves.items()}
+    # Precompute normalized 96-pt query patches once per curve for vectorized BLAS screening.
+    starts_grid = list(range(0, 417, 16))
+    query_patches = {}
+    for k, h in hp.items():
+        valid_starts = []
+        rows = []
+        for s in starts_grid:
+            p = h[s : s + 96]
+            sd = float(np.std(p))
+            if sd < 1e-8:
+                continue
+            c = p - p.mean()
+            rows.append(c / max(float(np.linalg.norm(c)), 1e-12))
+            valid_starts.append(s)
+        query_patches[k] = (
+            valid_starts,
+            np.asarray(rows, dtype=np.float32) if rows else np.empty((0, 96), dtype=np.float32),
+        )
+
+    spans = (
+        [512]
+        if len(curves) > 32 and not all_pairs
+        else (
+            512,
+            508,
+            516,
+            504,
+            520,
+            498,
+            526,
+            492,
+            532,
+            486,
+            538,
+            480,
+            544,
+            474,
+            550,
+            471,
+            553,
+        )
+        if all_pairs
+        else (512, 508, 516, 504, 520)
+    )
+    # Group candidate pairs by target curve j so stretched target matrices are built once per j.
+    by_target = defaultdict(list)
     for i, j in graphic_candidates(curves, stats, all_pairs):
         if (i, j) in done or not allowed(i, j):
             continue
-        a, b = curves[i], curves[j]
-        # Tolerate a small change in chart width. Never warp peaks separately.
-        spans = [512] if len(curves) > 32 and not all_pairs else (512, 508, 516, 504, 520)
-        best = None
+        by_target[j].append(i)
+
+    for j, left_ids in by_target.items():
+        b = curves[j]
+        target_cache = {}
         for width in spans:
             shifted = (
                 b if width == 512 else np.interp(np.linspace(0, 511, width), np.arange(512), b)
             )
             right = hp[j] if width == 512 else highpass(shifted)
-            for start in range(0, 417, 16):
-                piece = hp[i][start : start + 96]
-                if np.std(piece) < 1e-8:
-                    continue
-                scores = cv.matchTemplate(right[None], piece[None], cv.TM_CCOEFF_NORMED)[0]
+            wmat, wvalid = norm_windows(right)
+            target_cache[width] = (shifted, wmat.T, wvalid)
+        for i in left_ids:
+            vstarts, qmat = query_patches[i]
+            if not len(vstarts):
+                continue
+            a = curves[i]
+            best = None
+            for width in spans:
+                if not all_pairs and width != 512 and best and best["difference_correlation"] >= 0.94:
+                    break
+                shifted, wmat_t, wvalid = target_cache[width]
+                # Single BLAS matrix multiply computes all starts x all lags simultaneously.
+                scores_mat = qmat @ wmat_t
+                if not wvalid.all():
+                    scores_mat[:, ~wvalid] = -1.0
                 if i == j:
-                    # Compare disjoint intervals on the source grid.
-                    scores[
-                        max(0, int((start - 96) * width / 512)) : int((start + 96) * width / 512)
-                        + 1
-                    ] = -1
-                k = int(scores.argmax())
-                if scores[k] < 0.93:
-                    continue
-                stats["graph_lags"] += 1
-                p, q = a[start : start + 96], shifted[k : k + 96]
-                dp, dq = signal(p), signal(q)
-                if min((dp[1:] * dp[:-1] < 0).sum(), (dq[1:] * dq[:-1] < 0).sum()) < 12:
-                    continue
-                delta = corr(dp, dq)
-                if delta < 0.78 or corr(p, q) < 0.96:
-                    continue
-                if periodic(dp, 0.90) or periodic(dq, 0.90):
-                    continue
-                if best and best["difference_correlation"] >= delta:
-                    continue
-                # A shared main peak can dominate both the shape and its derivative.
-                # Mask the neighbourhood in *both* traces, keeping original steps
-                # (never difference across the resulting hole).
-                steps = np.arange(len(dp))
-                off_peak = np.ones(len(dp), dtype=bool)
-                for trace in (p, q):
-                    peak = np.argmax(np.abs(trace - np.median(trace)))
-                    off_peak &= (steps < peak - 16) | (steps > peak + 16)
-                support = int(off_peak.sum())
-                outside = corr(dp[off_peak], dq[off_peak])
-                # A second common peak can dominate the remaining steps. Downweight all large edges.
-                clipped = []
-                for values in (dp, dq):
-                    residual = values[off_peak]
-                    limit = np.percentile(abs(residual), 75) * 1.5
-                    clipped.append(np.clip(residual, -limit, limit))
-                if corr(*clipped) < 0.55:
-                    stats["single_peak_windows_rejected"] += 1
-                    continue
-                if support < 40 or outside < 0.65:
-                    stats["single_peak_windows_rejected"] += 1
-                    continue
-                gain = float(np.polyfit(p, q, 1)[0]) if np.std(p) > 0 else 0
-                if gain <= 0:
-                    continue
-                bias = float(q.mean() - gain * p.mean())
-                error = float(np.sqrt(np.mean((q - gain * p - bias) ** 2)))
-                br = bounds(items[j], k, 96, True, width)
-                best = dict(
-                    kind="plotted",
-                    a=i,
-                    b=j,
-                    grid_points=96,
-                    grid_width_b=width,
-                    a_range=bounds(items[i], start, 96, True),
-                    b_range=br,
-                    difference_correlation=delta,
-                    off_peak_correlation=outside,
-                    off_peak_steps=support,
-                    residual_correlation=float(scores[k]),
-                    gain=gain,
-                    offset=bias,
-                    rmse=error,
-                )
-        if best:
-            yield best
+                    for row_idx, start in enumerate(vstarts):
+                        lo = max(0, int((start - 96) * width / 512))
+                        hi = int((start + 96) * width / 512) + 1
+                        scores_mat[row_idx, lo:hi] = -1.0
+                row_best_k = scores_mat.argmax(axis=1)
+                row_best_v = scores_mat[np.arange(len(vstarts)), row_best_k]
+                hits_idx = np.flatnonzero(row_best_v >= 0.93)
+                for row_idx in hits_idx.tolist():
+                    start = vstarts[row_idx]
+                    if covered_intervals and (i, j) in covered_intervals:
+                        # Suppress only windows that substantially overlap an already-reported sequence match.
+                        if any(
+                            max(0, min(start + 96, hi) - max(start, lo)) >= 48
+                            for lo, hi in covered_intervals[i, j]
+                        ):
+                            continue
+                    k = int(row_best_k[row_idx])
+                    score_val = float(row_best_v[row_idx])
+                    stats["graph_lags"] += 1
+                    p, q = a[start : start + 96], shifted[k : k + 96]
+                    dp, dq = signal(p), signal(q)
+                    if min((dp[1:] * dp[:-1] < 0).sum(), (dq[1:] * dq[:-1] < 0).sum()) < 12:
+                        continue
+                    delta = corr(dp, dq)
+                    if delta < 0.78 or corr(p, q) < 0.96:
+                        continue
+                    if periodic(dp, 0.90) or periodic(dq, 0.90):
+                        continue
+                    if best and best["difference_correlation"] >= delta:
+                        continue
+                    # A shared main peak can dominate both the shape and its derivative.
+                    # Mask the neighbourhood in *both* traces, keeping original steps
+                    # (never difference across the resulting hole).
+                    steps = np.arange(len(dp))
+                    off_peak = np.ones(len(dp), dtype=bool)
+                    for trace in (p, q):
+                        peak = np.argmax(np.abs(trace - np.median(trace)))
+                        off_peak &= (steps < peak - 16) | (steps > peak + 16)
+                    support = int(off_peak.sum())
+                    outside = corr(dp[off_peak], dq[off_peak])
+                    # A second common peak can dominate the remaining steps. Downweight all large edges.
+                    clipped = []
+                    for values in (dp, dq):
+                        residual = values[off_peak]
+                        limit = np.percentile(abs(residual), 75) * 1.5
+                        clipped.append(np.clip(residual, -limit, limit))
+                    if corr(*clipped) < 0.55:
+                        stats["single_peak_windows_rejected"] += 1
+                        continue
+                    if support < 40 or outside < 0.65:
+                        stats["single_peak_windows_rejected"] += 1
+                        continue
+                    # Wider linear stretch searches must also beat a shifted negative control.
+                    if abs(width - 512) > 8:
+                        op_a, op_b = dp[off_peak], dq[off_peak]
+                        null = max(corr(op_a, np.roll(op_b, shift)) for shift in (-7, -4, 4, 7))
+                        if outside - null < 0.30:
+                            stats["single_peak_windows_rejected"] += 1
+                            continue
+                    gain = float(np.polyfit(p, q, 1)[0]) if np.std(p) > 0 else 0
+                    if gain <= 0:
+                        continue
+                    bias = float(q.mean() - gain * p.mean())
+                    error = float(np.sqrt(np.mean((q - gain * p - bias) ** 2)))
+                    br = bounds(items[j], k, 96, True, width)
+                    best = dict(
+                        kind="plotted",
+                        a=i,
+                        b=j,
+                        grid_points=96,
+                        grid_width_b=width,
+                        a_range=bounds(items[i], start, 96, True),
+                        b_range=br,
+                        difference_correlation=delta,
+                        off_peak_correlation=outside,
+                        off_peak_steps=support,
+                        residual_correlation=score_val,
+                        gain=gain,
+                        offset=bias,
+                        rmse=error,
+                    )
+                    if width != 512:
+                        best["stretch_ratio"] = round(width / 512, 4)
+            if best:
+                yield best
 
 
 def compare_sources(files, items):

@@ -119,9 +119,100 @@ def vectors(by_line, orientation, labels):
             start = stop
 
 
+def audit_timestamps(date_cols, labels):
+    """Detect backward jumps, repeated contiguous timestamp blocks and extreme gaps."""
+    anomalies = []
+    truncated = 0
+
+    def record(entry):
+        nonlocal truncated
+        if len(anomalies) < 16:
+            anomalies.append(entry)
+        else:
+            truncated += 1
+
+    audited_cols = 0
+    for c, points in sorted(date_cols.items()):
+        if len(points) < 6:
+            continue
+        adj = [
+            (points[i - 1], points[i], points[i][1] - points[i - 1][1])
+            for i in range(1, len(points))
+            if 1 <= points[i][0] - points[i - 1][0] <= 5
+        ]
+        if len(adj) < 5:
+            continue
+        nonzero = [d for _, _, d in adj if abs(d) > 1e-9]
+        if len(nonzero) < 4:
+            continue
+        pos = [d for d in nonzero if d > 0]
+        if len(pos) / len(nonzero) < 0.75:
+            continue
+        audited_cols += 1
+        header = next((labels.get((r, c)) for r in range(1, min(6, points[0][0] + 1)) if labels.get((r, c))), "")
+        col_ref = letters(c)
+        for (r0, v0), (r1, v1), d in adj:
+            if d < -1e-6:
+                record(
+                    dict(
+                        kind="backward_jump",
+                        column=col_ref,
+                        label=header,
+                        cells=[f"{col_ref}{r0}", f"{col_ref}{r1}"],
+                        values=[round(v0, 9), round(v1, 9)],
+                        delta_hours=round(d * 24.0, 4),
+                    )
+                )
+        # Detect repeated strictly consecutive row timestamp blocks (>=5 identical consecutive stamps).
+        # Round to 9 decimal days (~0.086 ms) so sub-second 10 ms logs remain distinct.
+        vals = [round(v, 9) for _, v in points]
+        seen = {}
+        for i in range(len(vals) - 4):
+            # Require strictly consecutive row indices (r, r+1, r+2, r+3, r+4).
+            if any(points[i + k][0] != points[i][0] + k for k in range(1, 5)):
+                continue
+            win = tuple(vals[i : i + 5])
+            if len(set(win)) < 4:
+                continue
+            if win in seen:
+                prev_i = seen[win]
+                if i - prev_i >= 5:
+                    record(
+                        dict(
+                            kind="duplicate_block",
+                            column=col_ref,
+                            label=header,
+                            cells_a=f"{col_ref}{points[prev_i][0]}:{col_ref}{points[prev_i + 4][0]}",
+                            cells_b=f"{col_ref}{points[i][0]}:{col_ref}{points[i + 4][0]}",
+                        )
+                    )
+                    break
+            else:
+                seen[win] = i
+        med = float(np.median(pos))
+        q25, q75 = np.percentile(pos, [25, 75])
+        if med > 1e-6 and (q75 - q25) <= 0.5 * med:
+            for (r0, v0), (r1, v1), d in adj:
+                if d > max(20.0 * med, 1.0):
+                    record(
+                        dict(
+                            kind="large_gap",
+                            column=col_ref,
+                            label=header,
+                            cells=[f"{col_ref}{r0}", f"{col_ref}{r1}"],
+                            delta_days=round(d, 4),
+                            median_step_days=round(med, 6),
+                        )
+                    )
+    return anomalies, truncated, audited_cols
+
+
 def sheet(raw, name, hidden, shared, date_styles, budget, warnings, capture=None):
     columns = defaultdict(list)
     rows = defaultdict(list)
+    date_cols = defaultdict(list)
+    date_count = 0
+    date_truncated = 0
     labels = {}
     forms = []
     ratios = defaultdict(list)
@@ -187,7 +278,7 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings, capture=None
             dest.append(s)
 
     def end(tag):
-        nonlocal ref, depth
+        nonlocal ref, depth, date_count, date_truncated
         depth -= 1
         if stack.pop() != "c":
             return
@@ -221,6 +312,17 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings, capture=None
                 labels[r, c] = v[:110]
             return
         if field != "n" or fmt in date_styles:
+            if field == "n" and fmt in date_styles:
+                if date_count < 50000:
+                    try:
+                        dt = float(v)
+                        if math.isfinite(dt) and 0.0 <= dt <= 2958465.0:
+                            date_cols[c].append((r, dt))
+                            date_count += 1
+                    except ValueError:
+                        pass
+                else:
+                    date_truncated += 1
             context["excluded"] += 1
             return
         x = float(v)
@@ -267,6 +369,17 @@ def sheet(raw, name, hidden, shared, date_styles, budget, warnings, capture=None
         for a, b in zip(group, group[1:]):
             if b[0] == a[0] + 1 and a[1:3] != b[1:3] and len(shifts) < 16:
                 shifts.append(dict(before=a[3:], after=b[3:]))
+    nonlocal_ts, ts_truncated, ts_cols = audit_timestamps(date_cols, labels)
+    context["timestamp_anomalies"] = nonlocal_ts
+    context["date_columns_audited"] = ts_cols
+    if date_truncated:
+        context["date_cells_truncated"] = date_truncated
+        warnings.append(f"{name}: {date_truncated} date cells beyond 50,000 timestamp audit cap")
+    if ts_truncated:
+        context["timestamp_anomalies_truncated"] = ts_truncated
+    hard_ts = sum(t["kind"] in ("backward_jump", "duplicate_block") for t in nonlocal_ts)
+    if hard_ts:
+        warnings.append(f"{name}: {hard_ts} timestamp anomaly(ies) in date-formatted cells")
     context["formula_transitions"] = shifts
     context.update(vectors=len(vec), _vectors=vec)
     return context
