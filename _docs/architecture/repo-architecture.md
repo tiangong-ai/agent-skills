@@ -55,14 +55,33 @@ extraction gaps and technical evidence. Users control the local input list,
 output location and private cache. Neither path uploads manuscripts, runs
 workbook macros or decides intent. The optional collector uses explicitly
 provided public DOIs and constrained publisher endpoints to prepare local inputs.
-Workbook forensics preserves cell ranges, skips formula results and reports
-bounded coverage independently of the strict single-table statistical reader.
-Native review uses the host's visual inspection, ad hoc calculations and an
+Workbook forensics preserves cell ranges, skips formula results, audits monotonic
+date columns for backward jumps or repeated blocks, detects binary/ADC quantization
+steps, schedules multi-workbook vectors via fair two-level round-robin budgeting,
+and reports bounded coverage independently of the strict single-table statistical
+reader. Read-only corpus staging (`stage_corpus.py`, `forensic/biff8.py`, `forensic/ooxml_safe.py`)
+honors any existing `papers.json` authorization manifest, converts macro-free BIFF8
+`.xls`, safely unpacks single-layer `.zip` archives with code quarantined to
+`code_static_only/`, and extracts native `.docx` media (producing downsampled,
+losslessly encoded PNG screening copies above 32M pixels when OpenCV is available,
+while retaining hash-linked originals) and row-preserving XML tables without altering
+author `disclosure` metadata. `static_code_audit.py` inspects `.ipynb`, `.py`, and
+`.R`/`.Rmd` files via JSON/AST/regex without execution, while `text_overlap.py`
+screens cross-document 12-word shingles, numeric table-row 4-tuples (requiring PDFium
+for PDFs), and dual-track reference parses behind a strict denominator coverage gate.
+Vision and spectrum screening neutralize masked microscopy footers and uniform border
+label boxes before SIFT extraction (with automatic fallback to corner masking if
+descriptor count drops), suppress binary chart/white-gutter false-positive seams,
+fold repeated whole-object non-photo page-1 publisher margin logos across three or
+more papers out of active link queues, and vectorize `--exhaustive` plotted spectrum
+search across `±8%` linear horizontal stretch with off-shift negative controls. Native review uses the host's visual inspection, ad hoc calculations and an
 independent challenge when available. A local helper separates source views
 from algorithm cards and records coverage and disagreements. It never launches
 a model or executes generated code. Adaptive review binds local image,
 spectrum and workbook tests to the source packet. The host follows the returned
-review stage, retaining prior findings and independent challenges in separate
+review stage, retaining prior findings, competing mechanism conflicts
+(`retain_disputed_mechanism`), structured printed-versus-recomputed fact locks,
+untruncated multi-branch merges, and pre-release deliverable lint checks in separate
 snapshots. The local preview offers each review stage and method a turn
 within its character budget. Counts in the coverage file distinguish
 previewed records from deferred work. The full queues retain stable IDs.

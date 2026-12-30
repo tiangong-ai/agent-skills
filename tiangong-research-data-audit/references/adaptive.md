@@ -23,9 +23,13 @@ python "$ADAPT" advance "$REVIEW/ledger.json" E challenges.json --out "$END"
 
 ```sh
 python "$ADAPT" append "$END/ledger.json" new.json --out "$MORE"
+python "$ADAPT" merge "$BRANCH_A/ledger.json" "$BRANCH_B/ledger.json" --out "$MERGED"
+python "$ADAPT" lint-report final_report.md --ledger "$MERGED/ledger.json"
 ```
 
-初审输入是 JSON 数组。files 引用 inventory.json 里的文件编号。每个条目给出原文定位及需要验证的最小事实。risk 取 routine、coverage、material、cross 或 conflict。可复核异常标 retain，证据不足标 unresolved，有具体正常解释和证据才标 exclude。routine 的 retain 和其余所有风险进入 D。重大、跨文、冲突或 D 返回 critical 为 true 时进入 E。高影响阴性和未能读到关键输入也要标 coverage 或 material。证据冲突保留 disputed，不能自动升级为确认。以下是假设例子。
+初审输入是 JSON 数组。files 引用 inventory.json 里的文件编号。每个条目给出原文定位及需要验证的最小事实。risk 取 routine、coverage、material、cross 或 conflict。可复核异常标 retain，证据不足标 unresolved，有具体正常解释和证据才标 exclude。routine 的 retain 和其余所有风险进入 D。重大、跨文、冲突或 D 返回 critical 为 true 时进入 E。高影响阴性和未能读到关键输入也要标 coverage 或 material。证据冲突保留 disputed，不能自动升级为确认。
+
+支持可选字段 `mechanism`（记录核心归因/映射标识）与结构化 `facts`（含 `file_id`、`page`/`locator`、`printed`、`recomputed`、`sample_scope`、`interval_kind`、`assumptions`，严格分离原文印刷值与复算值及清洗前后口径；`interval_kind` 仅取 `exact_bound`、`monte_carlo_sample` 或 `point_estimate`）。当 D 与 E 均返回 `retain` 但 `mechanism` 互相冲突时，`advance` 自动标为 `retain_disputed_mechanism` 并记录 `competing_mechanisms`，禁止汇总者私自二选一；进入 `review` 或 `merge` 时自动生成无截断的 `fact_lock.json` 供终稿发布前逐项锁死。多分支汇总一律用 `merge` 校验指纹并保留全量字段，严禁截断合并。以下是假设例子。
 
 ```json
 [{"id":"r1","paper":"P1","files":["F0001"],"location":"表 A 数据区 D5:D30 与 G5:G30","observation":"不同条件的连续读数呈固定偏移","status":"retain","risk":"material","evidence":"逐列初读，待查单位"}]
@@ -48,8 +52,8 @@ D 和 E 处置格式相同。E 不接收 D 的检验记录。ledger.json 保留�
 - 紧凑摘要每行以 C、D 或 gap 开头。C 按原始卡号返回模式、两端、指标和已合并数量；D 的编号从 1 开始，对应 focus.json 的 observations。完整卡片和合并示例保留在原 report.json。C 的坐标取自原始对象；D 的图框以视图左上为原点，单位为像素，顺序为 x、y、宽、高。不要混用两套坐标。不能直接按子图自动序号认定面板字母。
 - 窄条相似必须由两侧直接复测，至少两处不相邻的纹理同向对应，错移后应明显减弱。共同的第三幅图只能用于提名。检查原图和更高分辨率，排除边框和周期纹理。膜图先定位目标蛋白、样品列和泳道；flank 只表示在局部背景多个像素上存在方向一致的灰度跳变。axis=y 是水平边界。先排正常条带、曝光、已标拼版和压缩，再看横纵剖面及背景纹理。特别留意未报警的图内局部。不得把灰度跳变当作拼接结论。
 - 谱图依次核框、分色、曲线数和缺口，off-peak 表示部分细节在避开主峰或陡变后仍同步。family 仅为多个曲线形状的候选配对，可改变颜色顺序。其横轴按显示位置归一，先查物理单位、实际时间和纵轴；同时核对同图相邻面板的吸光度、浓度比、对数变换或平台噪声。共同物相、染料峰、同采集程序、相同模型和单一平滑外形都可能造成相似。
-- 量值复核保留原地址和分母，先核温度、单位、SD/SEM、比例互补、共用基线与归一化。重新排列、近似重复、尾数和拟合仅为提名。核实原始读数、配对和必要的独立样品映射。短串要看未吻合值和同精度负对照。
-- 覆盖检查查看 coverage.json、focus.json 和原扫描报告。默认每批 64 视图、摘要 12000 字符，可调 --views 和 --chars。对关键图执行拆批，不能因摘要截断、已经命中一项或整体阴性而停查。coverage.json 保留未配对来源并按指纹选出约 10% 供回查，至少一处；实际抽查结果单独写入记录。大量同类输入要为适当跨批对照保留相应来源。
+- 量值复核保留原地址和分母，先核温度、单位、SD/SEM、比例互补、二进制/ADC 量化步长（如 `1/2^k`）、氧化物与元素质量分数化学计量换算、共用基线与归一化。重新排列、近似重复、尾数和拟合仅为提名。核实原始读数、配对和必要的独立样品映射。短串要看未吻合值和同精度负对照。
+- 覆盖检查查看 coverage.json、focus.json 和原扫描报告。默认每批 64 视图、摘要 12000 字符，可调 --views 和 --chars。工作簿向量配额按文件公平分配，避免单张大表饿死其余工作簿。对关键图执行拆批，不能因摘要截断、已经命中一项或整体阴性而停查。coverage.json 保留未配对来源并按指纹选出约 10% 供回查，至少一处；实际抽查结果单独写入记录。大量同类输入要为适当跨批对照保留相应来源。
 - 局部处理每张图的窄重叠只查前 24 个分区，最多看 24 个候选框、每框前 12 个色相峰和暗色，跨图比较前序 100 个合格框。无框、多峰混线和强遮挡可能遗漏。数值复查仅在摘录内对连续 5–180 点建索引，每本至多 1800 个短段，约 30000 个短段或 12000 对验证后报告覆盖限制。长表、公式、定义和主扫描仍按[工作簿流程](workbooks.md)逐项核实。
 
 出现膜图背景提示时，另查 background-*.png。左侧是按比例显示的源区域，右侧对同一区域以中位灰度为中心做 18 倍线性显示并裁到 0–255。标题记录视图、坐标和 D 编号。它只用来寻找背景局部纹理和水平断点，必须在未增强原图与邻道上复读。不要把裁切造成的饱和、条带亮暗或图框解释为背景拼接。

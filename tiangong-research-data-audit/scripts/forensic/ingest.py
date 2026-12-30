@@ -318,6 +318,7 @@ def pdf_page(page, pg, regions, warnings):
                 page=pg,
                 object=n,
                 page_box=list(box),
+                page_wh=[round(float(page.get_width()), 1), round(float(page.get_height()), 1)],
                 matrix=list(mat.get()),
                 parent=label,
                 caption_candidate=caption,

@@ -68,6 +68,96 @@ def panels(g):
     return sorted(selected, key=lambda box: (box[1], box[0])) if 2 <= len(selected) <= 48 else []
 
 
+def _corner_mask(thumb):
+    h, w = thumb.shape
+    mask = np.ones_like(thumb)
+    margin = round(h * 0.14)
+    edge = round(w * 0.29)
+    mask[:margin, :edge] = mask[:margin, -edge:] = 0
+    mask[-margin:, :edge] = mask[-margin:, -edge:] = 0
+    return mask
+
+
+def _annotation_mask(thumb):
+    """Mask corner annotations, solid dark/white instrument bars, and uniform bimodal label boxes."""
+    h, w = thumb.shape
+    base_mask = _corner_mask(thumb)
+    # Avoid masking genuine dark-field/bright-field interiors where most rows are extreme.
+    mid = thumb[h // 4 : max(h // 4 + 1, 3 * h // 4)]
+    if float(np.mean((mid < 38) | (mid > 240))) >= 0.65:
+        return base_mask
+    extra = base_mask.copy()
+    strip_max = max(8, round(h * 0.16))
+    strip_min = max(6, round(h * 0.035))
+
+    def _bar_rows(band):
+        dark_row = (band < 32).mean(axis=1)
+        white_row = (band > 248).mean(axis=1)
+        mid_row = ((band > 45) & (band < 225)).mean(axis=1)
+        return ((dark_row > 0.78) | (white_row > 0.85)) & (mid_row < 0.14)
+
+    # Evaluate only the top/bottom border bands (not the entire image) to keep overhead near zero.
+    bot_flags = _bar_rows(thumb[h - strip_max :])
+    bot = 0
+    while bot < strip_max and bot_flags[strip_max - 1 - bot]:
+        bot += 1
+    if bot >= strip_min:
+        extra[max(0, h - bot - 2) :, :] = 0
+    top_flags = _bar_rows(thumb[:strip_max])
+    top = 0
+    while top < strip_max and top_flags[top]:
+        top += 1
+    if top >= strip_min:
+        extra[: min(h, top + 2), :] = 0
+    # Strict uniform bimodal label boxes touching top or bottom borders (never bright textured specimens).
+    band_h = max(12, round(h * 0.18))
+    for y0, y1, touch_top in ((0, band_h, True), (h - band_h, h, False)):
+        band = thumb[y0:y1]
+        for is_white, binary in ((True, (band > 248).astype(np.uint8)), (False, (band < 15).astype(np.uint8))):
+            if not binary.any():
+                continue
+            _, _, boxes, _ = cv.connectedComponentsWithStats(binary)
+            for bx, by, bw, bh, area in boxes[1:].tolist():
+                touches = (by <= 2) if touch_top else (by + bh >= (y1 - y0) - 2)
+                if not (
+                    touches
+                    and bw >= 32
+                    and 12 <= bh <= round(h * 0.15)
+                    and bw >= 1.5 * bh
+                    and area >= 0.70 * bw * bh
+                    and area <= 0.12 * h * w
+                ):
+                    continue
+                patch = band[by : by + bh, bx : bx + bw]
+                midtone_frac = float(np.mean((patch > 45) & (patch < 225)))
+                dominant_frac = float(np.mean(patch > 248 if is_white else patch < 15))
+                if midtone_frac < 0.12 and dominant_frac >= 0.72:
+                    extra[
+                        max(0, y0 + by - 3) : min(h, y0 + by + bh + 3),
+                        max(0, bx - 3) : min(w, bx + bw + 3),
+                    ] = 0
+    return extra if extra.mean() >= 0.45 else base_mask
+
+
+def _extract_sift_raw(thumb, mask, nfeatures=MAX_FEATURES):
+    return cv.SIFT_create(
+        nfeatures=nfeatures, contrastThreshold=0.025
+    ).detectAndCompute(thumb, mask)
+
+
+def _extract_sift_masked(thumb, mask, nfeatures=MAX_FEATURES):
+    sift_in = thumb.copy()
+    unmasked = thumb[mask > 0]
+    if unmasked.size:
+        sift_in[mask == 0] = int(np.median(unmasked))
+    sift_mask = cv.erode(
+        mask, np.ones((7, 7), np.uint8), borderType=cv.BORDER_CONSTANT, borderValue=1
+    )
+    return cv.SIFT_create(
+        nfeatures=nfeatures, contrastThreshold=0.025
+    ).detectAndCompute(sift_in, sift_mask)
+
+
 def make_image(image, label, **meta):
     g = gray(image)
     h, w = g.shape
@@ -95,19 +185,70 @@ def make_image(image, label, **meta):
                 obj["channel"] = int(means.argmax()) if means.max() > 2 * np.sort(means)[1] else -1
         if fill_texture(thumb):
             obj["periodic_fill"] = True
-    points = desc = None
+    pt_coords = None
+    desc = None
     if photo and thumb.std() >= 6:
-        mask = np.ones_like(thumb)
-        margin = round(thumb.shape[0] * 0.14)
-        edge = round(thumb.shape[1] * 0.29)
-        mask[:margin, :edge] = mask[:margin, -edge:] = 0
-        mask[-margin:, :edge] = mask[-margin:, -edge:] = 0
-        points, desc = cv.SIFT_create(
-            nfeatures=MAX_FEATURES, contrastThreshold=0.025
-        ).detectAndCompute(thumb, mask)
-    if desc is not None and len(desc) >= 9:
+        base_mask = _corner_mask(thumb)
+        mask = _annotation_mask(thumb)
+        if np.array_equal(mask, base_mask):
+            # Bit-for-bit parity with standard corner-masked SIFT when no banner/bar is present.
+            points, desc = _extract_sift_raw(thumb, base_mask, MAX_FEATURES)
+            if desc is not None and len(desc):
+                pt_coords = np.float32([p.pt for p in points[:MAX_FEATURES]])
+        else:
+            # Banner/bar detected: extract clean interior features without text starvation,
+            # then run SIFT ONLY on the tight bounding box(es) of newly masked border regions
+            # (<=16% of pixels, ~2 ms instead of a second full-image SIFT pass) so runtime stays
+            # near HEAD while genuine border specimens retain full recall.
+            points, desc = _extract_sift_masked(thumb, mask, MAX_FEATURES)
+            removed = (base_mask > 0) & (mask == 0)
+            extra_pts = []
+            extra_desc = []
+            if removed.any():
+                th, tw = thumb.shape
+                # Separate top and bottom border strips so a crop never spans the full interior!
+                mid_y = th // 2
+                for sy0, sy1 in ((0, mid_y), (mid_y, th)):
+                    sub_rem = removed[sy0:sy1]
+                    if not sub_rem.any():
+                        continue
+                    ys, xs = np.nonzero(sub_rem)
+                    y0 = max(0, sy0 + int(ys.min()) - 12)
+                    y1 = min(th, sy0 + int(ys.max()) + 13)
+                    x0 = max(0, int(xs.min()) - 12)
+                    x1 = min(tw, int(xs.max()) + 13)
+                    sub_img = thumb[y0:y1, x0:x1].copy()
+                    sub_mask = removed[y0:y1, x0:x1].astype(np.uint8)
+                    # Neutralize masked pixels outside the removed band so OpenCV's pre-mask retainBest
+                    # does not spend the 128-feature budget on masked interior/corner texture.
+                    active_px = sub_img[sub_mask > 0]
+                    if active_px.size:
+                        sub_img[sub_mask == 0] = int(np.median(active_px))
+                    bp, bd = _extract_sift_raw(sub_img, sub_mask, 128)
+                    if bd is not None and len(bd):
+                        for kp, drow in zip(bp, bd):
+                            extra_pts.append((kp.pt[0] + x0, kp.pt[1] + y0))
+                            extra_desc.append(drow)
+            if desc is None or len(desc) < 32:
+                bp, bd = _extract_sift_raw(thumb, base_mask, MAX_FEATURES)
+                if bd is not None and len(bd):
+                    pt_coords = np.float32([p.pt for p in bp[:MAX_FEATURES]])
+                    desc = bd[:MAX_FEATURES]
+            elif extra_desc:
+                keep_extra = min(128, len(extra_desc))
+                keep_main = min(len(desc), MAX_FEATURES - keep_extra)
+                pt_coords = np.vstack(
+                    [
+                        np.float32([p.pt for p in points[:keep_main]]),
+                        np.float32(extra_pts[:keep_extra]),
+                    ]
+                )
+                desc = np.vstack([desc[:keep_main], np.asarray(extra_desc[:keep_extra])])
+            else:
+                pt_coords = np.float32([p.pt for p in points[:MAX_FEATURES]])
+    if desc is not None and pt_coords is not None and len(desc) >= 9:
         obj["_desc"] = desc[:MAX_FEATURES].astype(np.uint8)
-        obj["_points"] = np.float32([p.pt for p in points[:MAX_FEATURES]])
+        obj["_points"] = pt_coords[:MAX_FEATURES]
     return obj
 
 
@@ -541,6 +682,9 @@ def seam_hints(items):
         thumb = item["_thumb"]
         if min(thumb.shape) < 96:
             continue
+        # Suppress binary line charts, axes and high-contrast white/black graphic collages.
+        if float(np.mean((thumb > 245) | (thumb < 10))) > 0.55:
+            continue
         for axis, frame, dimension in (
             ("x", thumb, item["width"]),
             ("y", thumb.T, item["height"]),
@@ -555,6 +699,17 @@ def seam_hints(items):
                 if n < 12 or n > len(edge) - 13:
                     continue
                 if np.count_nonzero(edge[n - 6 : n + 7] > 0.6 * edge[n]) > 1:
+                    continue
+                left, right = frame[:, n], frame[:, n + 1]
+                mid_both = (left > 10) & (left < 245) & (right > 10) & (right < 245)
+                if float(np.mean(mid_both)) < 0.55:
+                    continue
+                if max(
+                    float(np.mean(left >= 245)),
+                    float(np.mean(right >= 245)),
+                    float(np.mean(left <= 10)),
+                    float(np.mean(right <= 10)),
+                ) > 0.40:
                     continue
                 yield dict(
                     item=i,

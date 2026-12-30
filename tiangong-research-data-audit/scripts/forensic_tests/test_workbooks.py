@@ -275,3 +275,167 @@ class Workbook(unittest.TestCase):
         self.assertFalse(ce.allowed("file:///home"))
         with self.assertRaises(ValueError):
             ce.collect(["../bad"], out, fetch)
+
+    def test_timestamp_audit_and_adc_quantization(self):
+        # Build workbook with Excel date style (numFmtId=22) having a -62 h backward jump
+        # and an ADC-quantized conductivity column (step 0.125).
+        main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        ts_vals = [45000.0 + i * (1.0 / 24.0) for i in range(12)]
+        ts_vals[7] = ts_vals[6] - (62.0 / 24.0)  # -62 h backward jump
+        for i in range(8, 12):
+            ts_vals[i] = ts_vals[i - 1] + (1.0 / 24.0)
+        adc_vals = [10.0 + (i % 15) * 0.125 + (i // 15) * 1.125 for i in range(30)]
+        rows_xml = [
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Time</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>Conductivity</t></is></c></row>'
+        ]
+        for idx in range(30):
+            r = idx + 2
+            cells = []
+            if idx < len(ts_vals):
+                cells.append(f'<c r="A{r}" s="1"><v>{ts_vals[idx]!r}</v></c>')
+            cells.append(f'<c r="B{r}"><v>{adc_vals[idx]!r}</v></c>')
+            rows_xml.append(f'<row r="{r}">{"".join(cells)}</row>')
+        with zipfile.ZipFile(self.root / "sensor.xlsx", "w") as z:
+            z.writestr(
+                "xl/styles.xml",
+                f'<styleSheet xmlns="{main}"><cellXfs count="2">'
+                '<xf numFmtId="0"/><xf numFmtId="22"/></cellXfs></styleSheet>',
+            )
+            z.writestr(
+                "xl/workbook.xml",
+                f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>'
+                '<sheet name="Log" r:id="s1"/></sheets></workbook>',
+            )
+            z.writestr(
+                "xl/_rels/workbook.xml.rels",
+                f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="s1" Type="{rel}/worksheet" Target="worksheets/s1.xml"/></Relationships>',
+            )
+            z.writestr(
+                "xl/worksheets/s1.xml",
+                f'<worksheet xmlns="{main}"><sheetData>{"".join(rows_xml)}</sheetData></worksheet>',
+            )
+        d = self.scan()
+        anomalies = d["items"][0]["timestamp_anomalies"]
+        jumps = [a for a in anomalies if a["kind"] == "backward_jump"]
+        self.assertEqual(len(jumps), 1)
+        self.assertAlmostEqual(jumps[0]["delta_hours"], -62.0, places=2)
+        dig = [m for m in d["matches"] if m["pattern"] == "digit-concentration"]
+        self.assertTrue(dig)
+        self.assertEqual(dig[0]["quantization_step"], 0.125)
+        self.assertEqual(dig[0]["review"], "context")
+
+    def test_fair_workbook_budget_prevents_starvation(self):
+        import sys
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ENTRY.parent))
+        try:
+            from forensic import patterns
+
+            # File 0 has 120 vectors; File 1 has 2 matching vectors. Under a tight MAX_INDEX=40,
+            # sequential scanning would starve File 1 completely, whereas fair round-robin finds it.
+            rng = __import__("numpy").random.default_rng(77)
+            big_vecs = [
+                dict(line=k + 1, first=1, orientation="column", labels=[f"c{k}"], data=rng.uniform(1, 50, 20))
+                for k in range(120)
+            ]
+            base = __import__("numpy").array([1.631, 3.452, 2.384, 1.079, 2.796, 4.112, 2.905])
+            small_vecs = [
+                dict(line=1, first=2, orientation="column", labels=["X"], data=base),
+                dict(line=2, first=2, orientation="column", labels=["Y"], data=base + 0.5),
+            ]
+            items = [
+                dict(kind="worksheet", file=0, formulas=0, literals=2400, vectors=len(big_vecs), _vectors=big_vecs),
+                dict(kind="worksheet", file=1, formulas=0, literals=14, vectors=len(small_vecs), _vectors=small_vecs),
+            ]
+            stats = {}
+            with patch.object(patterns, "MAX_INDEX", 200):
+                hits = patterns.find(items, stats, lambda i, j: True)
+            self.assertTrue(any(m["a"] == 1 and m["b"] == 1 and m["pattern"] == "shift" for m in hits))
+            self.assertIn(0, stats.get("_truncated_files", {}))
+            self.assertNotIn(1, stats.get("_truncated_files", {}))
+
+            # Anchor-chunk interleaving across many long-vector files (Codex Review 3 P2-10):
+            # 10 files each with 1x512-point vector under MAX_INDEX=640 -> ALL 10 files get anchor work
+            # (instead of file 0 consuming all 640 anchors and starving files 1..9!).
+            long_items = []
+            for k in range(10):
+                arr = rng.uniform(1, 50, 512)
+                if k == 9:
+                    # Plant a shift match in the very first 12 positions of file 9 matching file 0!
+                    arr[:12] = long_items[0]["_vectors"][0]["data"][:12] + 2.5
+                long_items.append(
+                    dict(
+                        kind="worksheet",
+                        file=k,
+                        formulas=0,
+                        literals=512,
+                        vectors=1,
+                        _vectors=[dict(line=1, first=1, orientation="column", labels=[f"v{k}"], data=arr)],
+                    )
+                )
+            stats_long = {}
+            with patch.object(patterns, "MAX_INDEX", 640):
+                hits_long = patterns.find(
+                    long_items, stats_long, lambda i, j: True, papers=[f"P{k}" for k in range(10)]
+                )
+            self.assertTrue(any({m["a"], m["b"]} == {0, 9} for m in hits_long), hits_long)
+        finally:
+            sys.path.pop(0)
+
+    def test_timestamp_only_workbook_10ms_precision_and_consecutive_rows(self):
+        # Timestamp-only workbook (ZERO ordinary numeric vectors) with:
+        # 1) repeated 5-sample block spaced 10 ms apart (must be caught at 9-decimal precision),
+        # 2) alternating-row repeated timestamps (must NOT be misreported as contiguous block),
+        # 3) must NOT fail as unsupported / exit 3!
+        main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        step_10ms = 0.01 / 86400.0
+        # Column A: consecutive 10 ms block duplicated at rows 2..6 and rows 8..12.
+        col_a = [45000.0 + i * step_10ms for i in range(5)]
+        col_a_all = [(2 + i, col_a[i]) for i in range(5)] + [(7, 45000.5)] + [(8 + i, col_a[i]) for i in range(5)]
+        # Column B: same 5 timestamps placed on ALTERNATING rows (2,4,6,8,10 and 12,14,16,18,20).
+        col_b = [45010.0 + i * (1.0 / 24.0) for i in range(5)]
+        col_b_all = [(2 + 2 * i, col_b[i]) for i in range(5)] + [(12 + 2 * i, col_b[i]) for i in range(5)]
+        by_row = {}
+        for r, v in col_a_all:
+            by_row.setdefault(r, []).append(f'<c r="A{r}" s="1"><v>{v!r}</v></c>')
+        for r, v in col_b_all:
+            by_row.setdefault(r, []).append(f'<c r="B{r}" s="1"><v>{v!r}</v></c>')
+        rows_xml = [
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>HighFreq</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>Alternating</t></is></c></row>'
+        ]
+        for r in sorted(by_row):
+            rows_xml.append(f'<row r="{r}">{"".join(by_row[r])}</row>')
+        with zipfile.ZipFile(self.root / "ts_only.xlsx", "w") as z:
+            z.writestr(
+                "xl/styles.xml",
+                f'<styleSheet xmlns="{main}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="22"/></cellXfs></styleSheet>',
+            )
+            z.writestr(
+                "xl/workbook.xml",
+                f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Clock" r:id="s1"/></sheets></workbook>',
+            )
+            z.writestr(
+                "xl/_rels/workbook.xml.rels",
+                f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="s1" Type="{rel}/worksheet" Target="worksheets/s1.xml"/></Relationships>',
+            )
+            z.writestr(
+                "xl/worksheets/s1.xml",
+                f'<worksheet xmlns="{main}"><sheetData>{"".join(rows_xml)}</sheetData></worksheet>',
+            )
+        # Must succeed with exit 0 (NOT exit 3 / status="unsupported"!) and detect ONLY column A's consecutive 10ms block.
+        d = self.scan()
+        self.assertNotEqual(d["files"][0]["status"], "unsupported")
+        self.assertEqual(d["items"][0]["date_columns_audited"], 2)
+        anomalies = d["items"][0]["timestamp_anomalies"]
+        dups = [a for a in anomalies if a["kind"] == "duplicate_block"]
+        self.assertEqual(len(dups), 1)
+        self.assertEqual(dups[0]["column"], "A")
+        self.assertEqual(dups[0]["cells_a"], "A2:A6")
+        self.assertEqual(dups[0]["cells_b"], "A8:A12")

@@ -8,6 +8,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from importlib.metadata import version
@@ -258,7 +259,7 @@ def extract_file(job):
             pages=bundle["pages"],
             status=(
                 "unsupported"
-                if not any(o.get("vectors", 1) for o in items)
+                if not any(o.get("vectors", 1) or o.get("date_columns_audited", 0) for o in items)
                 else "partial"
                 if meta["warnings"]
                 else "screened"
@@ -370,6 +371,101 @@ def classify(match, items, files):
     )
 
 
+FIG_CAPTION_RX = re.compile(
+    r"(?:(?<![A-Za-z0-9_])(?:fig(?:ure)?|table|scheme|chart|graph|plot|panel)\s*\.?\s*s?\d|图\s*s?\d|表\s*s?\d)",
+    re.I,
+)
+
+
+def separate_boilerplate_logos(matches, items, files):
+    """Fold repeated page-1 small margin publisher badges (>=3 papers).
+
+    Strictly excludes photographs, cropped panels, figure-captioned graphics, plotted charts
+    (objects sharing a parent with extracted raster/vector traces), and non-badge dimensions so
+    scientific figures can never be suppressed from the review queue.
+    """
+    plot_parents = {
+        (obj.get("file"), obj.get("page"), obj.get("parent"))
+        for obj in items
+        if obj.get("kind") in ("raster", "vector") and obj.get("parent")
+    }
+    margin_pos = {}
+    for idx, obj in enumerate(items):
+        if obj["kind"] != "image" or obj.get("page") != 1:
+            continue
+        # Never fold photographic objects, cropped panels, figure-captioned objects, or plots.
+        if obj.get("photo") or "crop" in obj:
+            continue
+        caption = obj.get("caption_candidate") or ""
+        if caption and FIG_CAPTION_RX.search(caption):
+            continue
+        if (obj.get("file"), obj.get("page"), obj.get("parent")) in plot_parents:
+            continue
+        box = obj.get("page_box")
+        wh = obj.get("page_wh")
+        if not box or not wh or wh[0] <= 0 or wh[1] <= 0:
+            continue
+        pw, ph = float(wh[0]), float(wh[1])
+        x0, y0, x1, y1 = min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3])
+        bw, bh = x1 - x0, y1 - y0
+        area = bw * bh
+        # Compact header/footer publisher/OA badges only (<=2.5% page area, <=180pt wide, <=80pt tall).
+        if area <= 0 or area > 0.025 * pw * ph or bw > 180 or bh > 80 or bh > 0.10 * ph or bw > 0.30 * pw:
+            continue
+        cy_frac = (y0 + y1) / (2.0 * ph)
+        if cy_frac >= 0.88 or cy_frac <= 0.12:
+            margin_pos[idx] = ((x0 + x1) / (2.0 * pw), cy_frac, obj.get("pixels", ""))
+    if len(margin_pos) < 3:
+        return matches, []
+    # Group exact pixel hashes (or whole-object reoriented matches) that span >=3 distinct papers.
+    adj = {}
+    candidate_idx = set()
+    for pos, m in enumerate(matches):
+        if m.get("kind") != "identical-pixels":
+            continue
+        a, b = m["a"], m["b"]
+        if a == b or a not in margin_pos or b not in margin_pos:
+            continue
+        ax, ay, pa = margin_pos[a]
+        bx, by, pb = margin_pos[b]
+        if abs(ax - bx) <= 0.05 and abs(ay - by) <= 0.05 and pa == pb:
+            adj.setdefault(a, set()).add(b)
+            adj.setdefault(b, set()).add(a)
+            candidate_idx.add(pos)
+    if not candidate_idx:
+        return matches, []
+    visited = set()
+    boilerplate_nodes = set()
+    for node in adj:
+        if node in visited:
+            continue
+        comp = set()
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur in comp:
+                continue
+            comp.add(cur)
+            stack.extend(adj[cur] - comp)
+        visited |= comp
+        papers = {files[items[k]["file"]]["paper"] for k in comp}
+        if len(papers) >= 3:
+            boilerplate_nodes |= comp
+    if not boilerplate_nodes:
+        return matches, []
+    kept, folded = [], []
+    for pos, m in enumerate(matches):
+        if pos in candidate_idx and m["a"] in boilerplate_nodes and m["b"] in boilerplate_nodes:
+            checks = list(m.get("check", []))
+            reason = "repeated page-1 publisher/header logo across >=3 papers"
+            if reason not in checks:
+                checks.append(reason)
+            folded.append(dict(m, review="context", boilerplate_logo=True, check=checks))
+        else:
+            kept.append(m)
+    return kept, folded
+
+
 def screen(args):
     started = perf_counter()
     root = args.input.resolve(strict=True)
@@ -432,9 +528,15 @@ def screen(args):
     stored = cache / (plan + ".results") if cache else None
     stats["results_reused"] = False
     matches = None
+    boilerplate_matches = []
+    numeric_truncations = []
     if stored and stored.is_file():
         try:
-            matches, summary = read_cache(stored)
+            cached = read_cache(stored)
+            if len(cached) == 4:
+                matches, boilerplate_matches, numeric_truncations, summary = cached
+            else:
+                matches, summary = cached
             stats.update(summary, results_reused=True)
         except (ValueError, KeyError, TypeError):
             matches = None
@@ -460,10 +562,18 @@ def screen(args):
             )
         )
         matches.extend(m for m in ingest.table_matches(items, stats) if allowed(m["a"], m["b"]))
-        matches.extend(patterns.find(items, stats, allowed))
+        matches.extend(patterns.find(items, stats, allowed, papers=[f["paper"] for f in files]))
+        raw_trunc = stats.pop("_truncated_files", None) or {}
+        numeric_truncations = [
+            dict(path=files[fidx]["path"], paper=files[fidx]["paper"], truncated_vectors=cnt)
+            for fidx, cnt in sorted(raw_trunc.items())
+            if 0 <= fidx < len(files)
+        ]
         if cache and memo:
             write_cache(pairs, memo)
         matches = [classify(m, items, files) for m in matches]
+        matches, boilerplate_matches = separate_boilerplate_logos(matches, items, files)
+        stats["boilerplate_logo_matches"] = len(boilerplate_matches)
         matches.sort(
             key=lambda m: (
                 m["review"],
@@ -474,7 +584,15 @@ def screen(args):
             )
         )
         if stored:
-            write_cache(stored, [matches, {k: v for k, v in stats.items() if k != "cache_hits"}])
+            write_cache(
+                stored,
+                [
+                    matches,
+                    boilerplate_matches,
+                    numeric_truncations,
+                    {k: v for k, v in stats.items() if k != "cache_hits"},
+                ],
+            )
     compared = perf_counter()
     stats.update(
         extract_s=round(extracted - started, 4),
@@ -500,6 +618,8 @@ def screen(args):
         checks=spectrum.compare_sources(files, items),
         items=[{k: v for k, v in obj.items() if not k.startswith("_")} for obj in items],
         matches=matches,
+        boilerplate_matches=boilerplate_matches,
+        numeric_truncations=numeric_truncations,
         stats=stats,
     )
     out.mkdir(parents=True, mode=0o700)
