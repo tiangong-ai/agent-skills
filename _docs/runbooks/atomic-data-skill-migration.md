@@ -280,7 +280,6 @@ incremental sync；fulltext Skill 的核心包括 HTML/body acquisition、正文
 - `tiangong-kb-course-fulltext-fetch`
 - `tiangong-kb-edu-search`
 - `tiangong-kb-esg-search`
-- `tiangong-kb-patent-search`
 - `tiangong-kb-report-search`
 - `tiangong-kb-sci-search`
 - `tiangong-kb-textbook-search`

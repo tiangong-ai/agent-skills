@@ -193,7 +193,7 @@ required credentials must block before any source download.
 
 ## Preserve execution boundaries
 
-- Brave and owner-whitelisted SCI/report/patent sources are
+- Brave and owner-whitelisted SCI/report sources are
   `evidence-capability` Skills only after their exact capabilities are locked.
   Discovery calls them only through the scoped broker and locked manifest
   method. Never execute their standalone shell examples from a research
@@ -275,7 +275,7 @@ Prepare evidence requirements with `dimensions`, `sourceTypes`,
 `requiredCapabilityIds`, `requiredCompanionIds`, `requiredDiscoveryScopes`,
 `minSources`, `minFullTextSources`, `minDatedSources`, and nullable date bounds.
 Require each owner database that the question must actually exercise; Brave or
-local files cannot mask an undeclared report, patent, or other whitelisted
+local files cannot mask an undeclared report or other whitelisted
 capability. For large local sources, create an immutable input plan with bounded
 context files or ranges.
 Use a projected data operation's exact `data:<capability-id>:<operation-id>` ID
@@ -402,7 +402,7 @@ packet-governed download, parsing, and artifact-registration operations;
 analysis, synthesis, and independent review do not acquire additional evidence.
 Doctor, preflight, dependency,
 provider, and evidence-coverage failures must stop the workflow. Never silently
-downgrade a systematic task to a standalone SCI, report, patent, web, or paper
+downgrade a systematic task to a standalone SCI, report, web, or paper
 operation; only the user may explicitly narrow the request to one isolated
 standalone operation.
 

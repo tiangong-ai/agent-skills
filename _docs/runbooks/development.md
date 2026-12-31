@@ -162,7 +162,7 @@ scripts/test-clean-container.sh
 It builds from the digest-pinned Node 24 image, copies only the secret-filtered
 repository context, and runs the routing, resolver, agent wrapper, Research
 Policy/scientific-design/native-execution contract, generated agent metadata,
-the Tsinghua real-PDF renderer regression, SCI/report/patent wrapper suites,
+the Tsinghua real-PDF renderer regression, SCI/report wrapper suites,
 and the complete `academic-paper-download` unittest discovery as a non-root user
 with isolated HOME and runtime networking disabled. Do not mount host agent
 directories, CLIs, runtime caches, credentials, browser profiles, or source

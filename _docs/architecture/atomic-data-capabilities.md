@@ -39,9 +39,8 @@ DOC 不可用时，Agent 只有在 literal phrase 检索符合任务时才显式
 `fetch-details`、`search`），属于独立薄语义 Skill。唯一 TypeScript 执行器位于
 Tiangong CLI，默认零密钥优先直连 `patents.google.com`（本地 Chromium 渲染搜索 +
 公开微数据 HTML 提取与 `patentimages` PDF 校验落盘），并在配置了可选
-`SEARCHAPI_API_KEY` / `SERPAPI_API_KEY` 时提供受控自动回退；不替代 KB 检索
-（`tiangong-kb-patent-search`）、OCR 解析（`document-granular-decompose`）或上层
-LCA 取证编排引擎。
+`SEARCHAPI_API_KEY` / `SERPAPI_API_KEY` 时提供受控自动回退；不替代 OCR 解析
+（`document-granular-decompose`）或上层 LCA 取证编排引擎。
 
 ## 决策
 

@@ -13,7 +13,6 @@ const skillNames = [
   "tiangong-auto-research-workbuddy",
   "tiangong-kb-sci-search",
   "tiangong-kb-report-search",
-  "tiangong-kb-patent-search",
 ];
 
 async function description(skillName) {
@@ -287,7 +286,7 @@ for (const marker of [
   );
 }
 
-for (const source of ["sci", "report", "patent"]) {
+for (const source of ["sci", "report"]) {
   const skill = `tiangong-kb-${source}-search`;
   for (const marker of [
     "one isolated",
@@ -305,12 +304,10 @@ function expectedRoute(prompt, managedWorkspace) {
     ? "sci"
     : normalized.includes("报告") || normalized.includes("report")
       ? "report"
-      : normalized.includes("专利") || normalized.includes("patent")
-        ? "patent"
-        : null;
+      : null;
   const explicitlyIsolated =
     source !== null &&
-    /(只|仅|one isolated|only).*(sci|报告|report|专利|patent)|(sci|报告|report|专利|patent).*(只|仅|only)/i.test(
+    /(只|仅|one isolated|only).*(sci|报告|report)|(sci|报告|report).*(只|仅|only)/i.test(
       normalized,
     );
   const systematic =
@@ -335,7 +332,6 @@ const fixtures = [
   ["Investigate this as a multi-source reviewed research artifact", false, "tiangong-auto-research"],
   ["只在 SCI 库查询标题 X，返回前 5 条", true, "tiangong-kb-sci-search"],
   ["Only search the report database for title X", true, "tiangong-kb-report-search"],
-  ["仅查询专利库中的申请号 X", true, "tiangong-kb-patent-search"],
 ];
 for (const [prompt, managed, expected] of fixtures) {
   assert.equal(expectedRoute(prompt, managed), expected, prompt);

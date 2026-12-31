@@ -84,7 +84,6 @@ default names are:
 | `BRAVE_API_KEY` | `brave.search.api-key` | Required for a selected Brave public-internet profile. |
 | `TIANGONG_SCI_APIKEY` | `tiangong.sci.api-key` | Required only when the owner-authorized Tiangong SCI capability is selected. |
 | `TIANGONG_REPORT_APIKEY` | `tiangong.report.api-key` | Required only when the owner-authorized Tiangong report capability is selected. |
-| `TIANGONG_PATENT_APIKEY` | `tiangong.patent.api-key` | Required only when the owner-authorized Tiangong patent capability is selected. |
 | `UNSTRUCTURED_AUTH_TOKEN` | `tiangong.unstructure.auth-token` | Required only when document preprocessing is selected. |
 | `SEMANTIC_SCHOLAR_API_KEY` | `semantic-scholar.api-key` | Optional for academic paper acquisition. |
 

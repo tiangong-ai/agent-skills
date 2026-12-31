@@ -13,8 +13,8 @@ checkPaths:
   - README.md
   - .claude-plugin/**
   - "*/SKILL.md"
-lastReviewedAt: 2026-12-29
-lastReviewedCommit: 7b2ca26a51010c29cfca9c0a15929f51046c1b3e
+lastReviewedAt: 2026-12-31
+lastReviewedCommit: 6b3984b5946d07931d8bf7d92f3dfa292a33e4df
 ---
 
 # 天工 AI Skills
