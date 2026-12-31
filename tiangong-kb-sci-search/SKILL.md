@@ -6,7 +6,7 @@ description: Perform one isolated owner-requested SCI search outside Tiangong Au
 # Tiangong KB SCI Search
 
 This Skill is deliberately single-source. Search `sci` only; never broaden to
-`all`, `report`, or `patent`. Access requires the deployment owner's normal key
+`all` or `report`. Access requires the deployment owner's normal key
 and entitlement. Stop on authentication, authorization, subscription, VPN, or
 service failure; do not try to bypass it.
 

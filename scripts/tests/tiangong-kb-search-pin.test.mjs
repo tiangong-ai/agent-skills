@@ -8,7 +8,6 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const CLI_VERSION = "0.0.62";
 const SKILLS = [
   ["tiangong-kb-sci-search", "sci_search.sh"],
-  ["tiangong-kb-patent-search", "patent_search.sh"],
   ["tiangong-kb-report-search", "report_search.sh"],
   ["tiangong-kb-esg-search", "esg_search.sh"],
   ["tiangong-kb-course-search", "course_search.sh"],

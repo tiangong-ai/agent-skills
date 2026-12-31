@@ -6,7 +6,7 @@ description: Perform one isolated owner-requested Tiangong report search outside
 # Tiangong KB Report Search
 
 Use this skill for Tiangong report-source retrieval. It is intentionally
-single-source: always search `report`, never `all`, `sci`, or `patent`.
+single-source: always search `report`, never `all` or `sci`.
 
 In Auto Research, an industry-report requirement must name the reviewed report
 capability in `requiredCapabilityIds`; Brave or SCI results cannot stand in for
